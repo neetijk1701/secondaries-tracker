@@ -3151,7 +3151,10 @@ document.addEventListener("input", ev=>{
   const el=ev.target;
   if(el.id==="np-p"){ const g=guessFam(el.value); const sel=document.getElementById("np-f"); if(sel && !sel.dataset.touched) sel.value=g; const b=S.bases.find(x=>x.family===g); document.getElementById("np-hint").textContent = b&&g!=="why" ? "Looks like a "+FAM[g].toLowerCase()+" prompt. It will link to your base “"+b.title+"” (v"+latest(b).v+")." : "Looks like: "+FAM[g]+". Prompts of the same type can share one base essay."; return; }
   if(el.id==="np-f"){ el.dataset.touched="1"; return; }
-  if(el.id==="pick-q"){ ui.pickQ=el.value; ui.pickI=0; const l=document.getElementById("pick-list"); if(l) l.innerHTML=pickListHTML(); el.setAttribute("aria-activedescendant","pick-o0"); return; }
+  if(el.id==="pick-q"){ ui.pickQ=el.value;
+    // Highlight the first school you can still add, so Enter doesn't land on one already on your list.
+    const opts=pickOptions(), free=opts.findIndex(o=>o.kind==="lib" && !schoolTaken(o.name)); ui.pickI = free>=0 ? free : 0;
+    const l=document.getElementById("pick-list"); if(l) l.innerHTML=pickListHTML(); el.setAttribute("aria-activedescendant","pick-o"+ui.pickI); return; }
   if(el.dataset.libstate){ ui.libState=el.value; render(); return; }
   if(el.dataset.libdeg){ ui.libDeg=el.value; render(); return; }
   if(el.dataset.schq){ ui.schQ=el.value; const pos=el.selectionStart; render(); const n=document.getElementById("sch-q"); if(n){ n.focus(); try{ n.setSelectionRange(pos,pos);}catch(e){} } return; }
