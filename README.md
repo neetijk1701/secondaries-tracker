@@ -162,3 +162,15 @@ An outside QC audit of sec-v43 found 23 issues. Fixed on this build:
   - AMCAS: the "Community health advocacy" category (renamed from Social justice/advocacy) and the 15-entry cap;
   - both: a note when no most-meaningful activity is marked.
 - **Accessibility:** keyboard focus stays inside the guide and tour cards.
+
+## Simulated-student testing (Dec 9, 2026)
+
+Before real students, the app was exercised by scripted and random simulated applicants (see `tools/sim/`). Fixed from that round:
+
+- **Two devices editing before they sync:**
+  - a version marked done on one device is kept on the other ("(from another computer)");
+  - activity descriptions and school notes edited on both are both kept, with a note offering "Use the other version" or "Keep this one";
+  - the copy holding both versions now wins on every device.
+- **A device with a fast clock** can no longer beat a later edit made elsewhere: every edit moves a record's timestamp forward.
+- **Making a base** links the empty prompts of the same type at your other schools, so they offer "Start from base" right away.
+- **Deleting an experience** no longer leaves activities pointing at it.
