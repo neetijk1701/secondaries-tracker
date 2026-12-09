@@ -363,6 +363,7 @@ const FAM = {
   update:"Update letter", loi:"Letter of intent", thanks:"Thank-you note", ps:"Personal statement"};
 const STATUS = {todo:"Not started", drafting:"Drafting", ready:"Ready", pasted:"In portal"};
 const LETTER_FAMS = ["update","loi","thanks"];
+const TYPE_HINT = "Pick the closest match. Prompts of the same type can share one base essay, so you write it once and trim a copy for each school. Not sure? Choose Other: it just won’t be linked to a base.";
 function isLetter(e){ return !!e && LETTER_FAMS.includes(e.family); }
 function stClass(e){ return "st-"+(e.status||"todo"); }
 function statusLabel(e){ return isLetter(e)&&e.status==="pasted" ? "Sent" : (STATUS[e.status]||STATUS.todo); }
@@ -2348,26 +2349,9 @@ function addPromptForm(s, missing){
     '<label class="f">Prompt (paste it from the school’s portal)<textarea id="np-p" rows="3" required></textarea></label>'+
     '<div class="grid-f"><label class="f">Limit<input id="np-l" type="number" min="0" placeholder="e.g. 300"></label>'+
     '<label class="f">Counted in<select id="np-u"><option value="words">Words</option><option value="chars">Characters</option></select></label>'+
-    '<label class="f">Prompt type<select id="np-f">'+Object.entries(FAM).map(([k,l])=>'<option value="'+k+'">'+l+'</option>').join("")+'</select></label></div>'+
-    '<p class="small muted" id="np-hint" style="margin:0">Prompt type is guessed from the wording. Prompts of the same type can share one base essay.</p>'+
+    '<label class="f">What is it asking?<select id="np-f" required><option value="" selected disabled>Choose a type…</option>'+Object.entries(FAM).filter(([k])=>!LETTER_FAMS.includes(k)&&k!=="ps").map(([k,l])=>'<option value="'+k+'">'+(k==="other"?"Other / not sure":l)+'</option>').join("")+'</select></label></div>'+
+    '<p class="small muted" id="np-hint" style="margin:0">'+TYPE_HINT+'</p>'+
     '<div class="row"><button class="primary" type="submit">Add prompt</button><button type="button" data-act="toggle-add-prompt">Cancel</button></div></form>';
-}
-function guessFam(p){
-  const t=p.toLowerCase();
-  if(/osteopath|observ\w* a do\b/.test(t) && !/^why .*(school|college|attend)/.test(t)) return "osteo";
-  if(/physician[- ]scientist|md\/phd|do\/phd|mstp|dual[- ]degree/.test(t)) return "mdphd";
-  if(/research interest|faculty|laborator|labs? (you|that)|rotation/.test(t)) return "resint";
-  if(/research (experience|project)|your research|scientific (question|problem)/.test(t)) return "research";
-  if(/why .*(us|school|our|interest)|draws you|specifically|why [A-Z]/i.test(p) || /^why\b/.test(t)) return "why";
-  if(/divers|background|perspective|unique|different from|contribute to/.test(t)) return "diversity";
-  if(/challeng|fail|setback|adversit|difficult|obstacle/.test(t)) return "challenge";
-  if(/gap|this year|not currently|time since|since graduat|current activit/.test(t)) return "gap";
-  if(/team|conflict|leader|collaborat/.test(t)) return "team";
-  if(/anything else|additional information/.test(t)) return "anything";
-  if(/ethic|dilemma/.test(t)) return "ethics";
-  if(/servic|underserved|communit|volunteer/.test(t)) return "service";
-  if(/career|specialt|goals|research interest|future practice/.test(t)) return "career";
-  return "other";
 }
 function meter(e){
   const c=count(e);
@@ -3142,15 +3126,14 @@ document.addEventListener("submit", ev=>{
   }
   if(f.dataset.form==="add-prompt"){
     const p=document.getElementById("np-p").value.trim(); if(!p) return;
-    const fam=document.getElementById("np-f").value; const b=S.bases.find(x=>x.family===fam);
+    const fam=document.getElementById("np-f").value||"other"; const b=S.bases.find(x=>x.family===fam);
     S.essays.push({id:id("e"), schoolId:f.dataset.id, prompt:p, limit:+document.getElementById("np-l").value||0, unit:document.getElementById("np-u").value, family:fam, baseId:(b&&fam!=="why")?b.id:null, basedOnV:null, text:"", status:"todo", localEdit:false});
     ui.addPrompt=false; save(); render(); toast(b&&fam!=="why"?"Added and linked to base “"+b.title+"”":"Prompt added");
   }
 });
 document.addEventListener("input", ev=>{
   const el=ev.target;
-  if(el.id==="np-p"){ const g=guessFam(el.value); const sel=document.getElementById("np-f"); if(sel && !sel.dataset.touched) sel.value=g; const b=S.bases.find(x=>x.family===g); document.getElementById("np-hint").textContent = b&&g!=="why" ? "Looks like a "+FAM[g].toLowerCase()+" prompt. It will link to your base “"+b.title+"” (v"+latest(b).v+")." : "Looks like: "+FAM[g]+". Prompts of the same type can share one base essay."; return; }
-  if(el.id==="np-f"){ el.dataset.touched="1"; return; }
+  if(el.id==="np-f"){ const g=el.value, b=S.bases.find(x=>x.family===g), h=document.getElementById("np-hint"); if(h) h.textContent = !g ? TYPE_HINT : b&&g!=="why"&&g!=="other" ? "This will link to your base “"+b.title+"” (v"+latest(b).v+"), so it can start from it." : g==="other" ? "Won’t be linked to a base essay." : "Prompts of this type can share one base essay."; return; }
   if(el.id==="pick-q"){ ui.pickQ=el.value;
     // Highlight the first school you can still add, so Enter doesn't land on one already on your list.
     const opts=pickOptions(), free=opts.findIndex(o=>o.kind==="lib" && !schoolTaken(o.name)); ui.pickI = free>=0 ? free : 0;

@@ -174,3 +174,7 @@ Before real students, the app was exercised by scripted and random simulated app
 - **A device with a fast clock** can no longer beat a later edit made elsewhere: every edit moves a record's timestamp forward.
 - **Making a base** links the empty prompts of the same type at your other schools, so they offer "Start from base" right away.
 - **Deleting an experience** no longer leaves activities pointing at it.
+
+## Prompt types are chosen, not guessed (Dec 9, 2026)
+
+Adding your own prompt now asks "What is it asking?" with no type pre-selected. "Other / not sure" never links to a base. The old guesser was checked against the 860 typed prompts in the library: it was right 52% of the time and confidently wrong 27% of the time, which could link a prompt to the wrong base essay. Matching to the most similar library prompt did only slightly better (60%). Library prompts keep their curated types.
