@@ -575,9 +575,9 @@ function snapshot(){ SNAP=new Map(); COLLS.forEach(c=>(S[c]||[]).forEach(r=>SNAP
 function stamp(){
   // mark records changed since the last save with a timestamp, and remember deletions
   const now=Date.now(), seen=new Set(); let changed=false; S.del=S.del||{};
-  COLLS.forEach(c=>(S[c]||[]).forEach(r=>{ const k=c+":"+r.id, j=recJson(r); seen.add(k); if(SNAP.get(k)!==j){ r.u=now; SNAP.set(k,j); changed=true; } }));
+  COLLS.forEach(c=>(S[c]||[]).forEach(r=>{ const k=c+":"+r.id, j=recJson(r); seen.add(k); if(SNAP.get(k)!==j){ r.u=Math.max(now, (r.u||0)+1); SNAP.set(k,j); changed=true; } }));
   [...SNAP.keys()].forEach(k=>{ if(k!=="meta" && !seen.has(k)){ S.del[k]=now; SNAP.delete(k); changed=true; } });
-  const mj=JSON.stringify([S.dismissed||[], S.prefs||{}]); if(SNAP.get("meta")!==mj){ S.mu=now; SNAP.set("meta",mj); changed=true; }
+  const mj=JSON.stringify([S.dismissed||[], S.prefs||{}]); if(SNAP.get("meta")!==mj){ S.mu=Math.max(now, (S.mu||0)+1); SNAP.set("meta",mj); changed=true; }
   return changed;
 }
 let saveT=null, saveError=false, locked=false, namesT=null;
@@ -682,11 +682,14 @@ const Sync = (function(){
         if(tomb && tomb >= (win.u||0)) return;
         win = JSON.parse(JSON.stringify(win));
         const la=a&&(a.u||0)>since, rb=b&&(b.u||0)>seen;
-        if(lose && la && rb){
+        if(lose && la && rb){ const before=conflicts;
           // Experiences and letter writers: keep the other computer's whole record so nothing is silently lost.
-          if((c==="experiences" || c==="recommenders") && recJson({...lose, alt:undefined})!==recJson({...win, alt:undefined})){ const {alt, ...rest}=lose; win.alt={at:lose.u||Date.now(), data:JSON.parse(JSON.stringify(rest))}; conflicts++; }
+          if((c==="experiences" || c==="recommenders" || c==="acts" || c==="schools") && recJson({...lose, alt:undefined})!==recJson({...win, alt:undefined})){ const {alt, ...rest}=lose; win.alt={at:lose.u||Date.now(), data:JSON.parse(JSON.stringify(rest))}; conflicts++; }
+          if(c==="essays" && (lose.vers||[]).length){ const have=new Set((win.vers||[]).map(v=>v.text)); let top=Math.max(0,...(win.vers||[]).map(v=>v.n)); (lose.vers||[]).forEach(v=>{ if(!have.has(v.text)){ win.vers=(win.vers||[]).concat([{...v, n:++top, note:(v.note?v.note+" ":"")+"(from another computer)"}]); have.add(v.text); conflicts++; } }); }
           if(c==="essays" && lose.text && lose.text.trim() && lose.text!==win.text){ win.prev=(win.prev||[]).filter(p=>p.text!==lose.text).concat([{text:lose.text, at:lose.u||Date.now()}]).slice(-3); conflicts++; }
           if(c==="bases"){ const texts=new Set(win.versions.map(v=>v.text)); lose.versions.forEach(v=>{ if(!texts.has(v.text)){ win.versions.push({...v, v:(win.versions.length? win.versions[win.versions.length-1].v:0)+1, note:(v.note?v.note+" ":"")+"(from another computer)"}); texts.add(v.text); conflicts++; } }); }
+          // The kept copy must win on the other device too, or the other version would be dropped there.
+          if(conflicts>before) win.u=Math.max(a.u||0, b.u||0)+1;
         }
         res.push(win);
       });
@@ -1759,6 +1762,7 @@ function actsPanel(k){
   h+='<div class="row" style="margin:8px 0"><select id="act-from-'+k+'" aria-label="Start from an experience"><option value="">Start from an experience…</option>'+X.filter(x=>!A.some(a=>a.expId===x.id)).map(x=>'<option value="'+x.id+'">'+esc(x.title.slice(0,70))+'</option>').join("")+'</select><button data-act="act-add" data-k="'+k+'"'+(c.max&&A.length>=c.max?' disabled':'')+'>Add</button>'+(c.max&&A.length>=c.max?'<span class="small" style="color:var(--warn)">'+SVC[k].name+' allows '+c.max+' entries. Remove one to add another.</span>':'')+'</div>';
   if(A.length) h+='<ul class="list">'+A.map(x=>{ const isOpen=open===x.id, n=portalText(x.desc||"").length;
     let li='<li style="display:block"><div class="row" style="justify-content:space-between; flex-wrap:nowrap"><div class="main"><div class="row"><b>'+esc(x.title||"Untitled")+'</b>'+(x.mm?'<span class="chip acc">'+c.mmLabel+'</span>':'')+'</div><div class="chips"><span class="chip">'+esc(x.type||"")+'</span>'+(x.hours?'<span class="chip">'+esc(x.hours)+' hrs</span>':'')+'</div>'+actMeter(n,descLim(c,x))+'</div><button class="ghost" data-act="act-open" data-id="'+x.id+'">'+(isOpen?'Close':'Edit')+'</button></div>';
+    if(isOpen) li+=altNote("acts", x);
     if(isOpen){ const e=exp(x.expId);
       li+='<div class="stack" style="gap:8px; margin-top:10px"><div class="grid-f"><label class="f">Title<input id="at-'+x.id+'" data-bind="act:'+x.id+':title" value="'+esc(x.title||"")+'"></label>'+
         '<label class="f">Type<select id="ay-'+x.id+'" data-bind="act:'+x.id+':type">'+(x.type?'':'<option value="" selected>Choose a type…</option>')+c.types.map(t=>'<option'+(t===x.type?' selected':'')+'>'+esc(t)+'</option>').join("")+'</select></label>'+
@@ -2279,10 +2283,21 @@ function libPromptsMissing(s){
   return trackPrompts(L, s.track==="dual").filter(o=>!have.has(o.p.p.trim())).map(o=>({p:o.p, k:o.k, dual:o.dual}));
 }
 
+// Shown on a record that was edited on two devices before they synced: lists what differs and lets you pick.
+const ALT_FIELDS={schools:{notes:"Notes",reflect:"Reflection",ii:"Interview invite",iv:"Interview",outcome:"Decision",submittedAt:"Submitted",complete:"Complete",feeAmt:"Fee",interest:"Interest"},
+  acts:{title:"Title",org:"Organization",desc:"Description",mmText:"Most meaningful essay",hours:"Hours",dates:"Dates",type:"Type",contact:"Contact"}};
+function altNote(c, rec){
+  if(!rec || !rec.alt || !rec.alt.data) return ""; const o=rec.alt.data, F=ALT_FIELDS[c]||{};
+  const diffs=Object.keys(F).filter(f=>String(o[f]??"")!==String(rec[f]??""));
+  if(!diffs.length) return "";
+  return '<div class="banner info" style="margin-bottom:12px"><div class="grow small"><strong>This was edited on two devices before they synced.</strong> You’re seeing the newer one. The other device’s version is kept until you choose.'+
+    '<details style="margin-top:6px"><summary style="cursor:pointer">See what’s different ('+diffs.length+')</summary>'+diffs.map(f=>'<div style="margin-top:6px"><b>'+F[f]+'</b><div style="white-space:pre-wrap">Other device: '+esc(String(o[f]??"")||"(empty)")+'</div></div>').join("")+'</details></div>'+
+    '<button data-act="alt-use" data-c="'+c+'" data-id="'+rec.id+'">Use the other version</button><button class="ghost" data-act="alt-drop" data-c="'+c+'" data-id="'+rec.id+'">Keep this one</button></div>';
+}
 function vSchool(s){
   const p=plan(s), es=secEssays(s.id);
   let h = '<button class="ghost back" data-act="back-schools">← Schools</button>';
-  h += '<h1>'+esc(s.name)+'</h1>';
+  h += '<h1>'+esc(s.name)+'</h1>' + altNote("schools", s);
   h += '<div class="chips" style="margin-bottom:16px">'+p.reasons.map(c=>'<span class="chip '+c.c+'">'+esc(c.t)+'</span>').join("")+'</div>';
   const intL={3:"Top choice",2:"Middle",1:"Lower"}[s.interest]||"Middle";
   const facts=[s.received?'Received '+fmt(s.received):'', 'Your target '+fmt(target(s)), s.hard?'Due '+fmt(s.hard):'', intL, s.track==="dual"? esc(dualLabel(libFind(s.libName||s.name))) : '', s.waiver?'Fee waived' : (s.feeAmt!=null&&s.feeAmt!==""? '$'+esc(s.feeAmt)+' fee'+(s.fee?' paid':' unpaid') : (s.fee?'Fee paid':'')), s.pinned?'Pinned':''].filter(Boolean);
@@ -2705,7 +2720,10 @@ document.addEventListener("click", ev=>{
     case "cmp-done": e.localEdit=false; ui.panel=null; save(); render(); break;
     case "unlink": e.baseId=null; e.basedOnV=null; e.localEdit=false; ui.panel=null; save(); render(); break;
     case "link": { const bid=document.getElementById("link-sel").value; const b=base(bid); e.baseId=bid; if(e.text.trim()){ e.basedOnV=latest(b).v; e.localEdit=true; } save(); render(); toast(e.text.trim()?"Linked. Compare with the base to line them up.":"Linked to base"); break; }
-    case "make-base": { const nb={id:id("b"), family:e.family, title:FAM[e.family]+" base", draft:e.text, versions:[{v:1,text:e.text,at:iso(today()),note:"From "+school(e.schoolId).name}]}; S.bases.push(nb); e.baseId=nb.id; e.basedOnV=1; e.localEdit=false; save(); render(); toast("Base created. Rename it on the Base essays tab."); break; }
+    case "make-base": { const nb={id:id("b"), family:e.family, title:FAM[e.family]+" base", draft:e.text, versions:[{v:1,text:e.text,at:iso(today()),note:"From "+school(e.schoolId).name}]}; S.bases.push(nb); e.baseId=nb.id; e.basedOnV=1; e.localEdit=false;
+      // Same prompt type at your other schools, still empty and not linked: link them so they offer "Start from base".
+      const others=S.essays.filter(x=>x!==e && x.family===e.family && !x.baseId && !(x.text||"").trim() && !isLetter(x) && !String(x.schoolId).startsWith("app-")); others.forEach(x=>{ x.baseId=nb.id; });
+      save(); render(); toast("Base created."+(others.length? " "+others.length+" other "+(others.length===1?"school’s prompt":"schools’ prompts")+" of this type can now start from it." : "")+" Rename it on the Base essays tab.", 6000); break; }
     case "save-ver": { const b=base(ui.baseId); if(!unsaved(b) && b.versions.length){ toast("No changes since v"+latest(b).v); break; } saveVersion(b, document.getElementById("bnote").value); save(); render(); flagToast(b); break; }
     case "hist": ui.histV = d.v? +d.v : null; render(); break;
     case "link-from-base": { const x=essay(d.id); const b=base(ui.baseId); x.baseId=b.id; if(x.text.trim()){ x.basedOnV=latest(b).v; x.localEdit=true; } save(); render(); break; }
@@ -2716,6 +2734,8 @@ document.addEventListener("click", ev=>{
     case "load-problem-ok": loadProblem=false; render(); break;
     case "exp-alt-use": { const x=exp(d.id); if(!x||!x.alt) break; const cur=JSON.parse(JSON.stringify(x)); delete cur.alt; const o=x.alt.data; Object.keys(x).forEach(k=>{ if(k!=="id") delete x[k]; }); Object.assign(x, o, {id:cur.id, alt:{at:Date.now(), data:cur}}); save(); render(); toast("Switched. The version you were seeing is kept in the note until you choose Keep this one."); break; }
     case "exp-alt-drop": { const x=exp(d.id); if(x){ delete x.alt; save(); render(); } break; }
+    case "alt-use": { const arr=S[d.c]||[]; const x=arr.find(r=>r.id===d.id); if(!x||!x.alt) break; const cur=JSON.parse(JSON.stringify(x)); delete cur.alt; const o=x.alt.data; Object.keys(x).forEach(k=>{ if(k!=="id") delete x[k]; }); Object.assign(x, o, {id:cur.id, alt:{at:Date.now(), data:cur}}); save(); render(); toast("Switched. The version you were seeing is kept until you choose Keep this one."); break; }
+    case "alt-drop": { const x=(S[d.c]||[]).find(r=>r.id===d.id); if(x){ delete x.alt; save(); render(); } break; }
     case "hide-sub": ui.hideSub=!ui.hideSub; render(); break;
     case "mark-portal": { const x=essay(d.id); if(!x) break; x.status="pasted"; if(x.family==="thanks"){ const sc=school(x.schoolId); if(sc) sc.thanks=true; } freezeVer(x, isLetter(x)?"Sent":"Submitted"); save(); render(); toast(isLetter(x)?"Marked sent.":"Marked In portal."); break; }
     case "copy-portal": { const x=essay(d.id); if(!x) break; if(!x.text.trim()){ toast("Nothing to copy yet. Write the essay first."); break; } const clean=portalText(x.text); const c=clean.length, w=words(clean);
@@ -2861,7 +2881,7 @@ function doConfirm(key){
   else if(k==="del-essay"){ const x=essay(idv); if(x){ S.essays=S.essays.filter(e=>e.id!==idv); save(); go("schools",{schoolId:x.schoolId}); toast("Prompt removed"); } }
   else if(k==="del-archive"){ S.archives=(S.archives||[]).filter(a=>a.id!==idv); save(); render(); toast("Deleted"); }
   else if(k==="rollover"){ startFresh(); }
-  else if(k==="del-exp"){ S.experiences=(S.experiences||[]).filter(x=>x.id!==idv); (S.recommenders||[]).forEach(r=>{ r.expIds=(r.expIds||[]).filter(i=>i!==idv); if(r.shared===idv) r.shared=""; }); S.schools.forEach(sc=>{ if(sc.stories) sc.stories=sc.stories.filter(k2=>!k2.startsWith(idv+"|")); }); save(); go("experiences"); toast("Deleted"); }
+  else if(k==="del-exp"){ S.experiences=(S.experiences||[]).filter(x=>x.id!==idv); (S.recommenders||[]).forEach(r=>{ r.expIds=(r.expIds||[]).filter(i=>i!==idv); if(r.shared===idv) r.shared=""; }); S.schools.forEach(sc=>{ if(sc.stories) sc.stories=sc.stories.filter(k2=>!k2.startsWith(idv+"|")); }); (S.acts||[]).forEach(a=>{ if(a.expId===idv) delete a.expId; }); save(); go("experiences"); toast("Deleted"); }
   else if(k==="del-rec"){ S.recommenders=(S.recommenders||[]).filter(r=>r.id!==idv); ui.expView="writers"; save(); go("experiences"); toast("Deleted"); }
   else if(k==="del-act"){ S.acts=(S.acts||[]).filter(a=>a.id!==idv); ui.actOpen=null; save(); render(); }
   else if(k==="clear" && S.demo){ S=sampleStash(); snapshot(); try{ localStorage.setItem(KEY, JSON.stringify(S)); localStorage.removeItem(STASH); }catch(e){} go("next"); toast("Back to your own data."); }
