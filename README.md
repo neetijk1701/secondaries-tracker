@@ -178,3 +178,19 @@ Before real students, the app was exercised by scripted and random simulated app
 ## Prompt types are chosen, not guessed (Dec 9, 2026)
 
 Adding your own prompt now asks "What is it asking?" with no type pre-selected. "Other / not sure" never links to a base. The old guesser was checked against the 860 typed prompts in the library: it was right 52% of the time and confidently wrong 27% of the time, which could link a prompt to the wrong base essay. Matching to the most similar library prompt did only slightly better (60%). Library prompts keep their curated types.
+
+## Longitudinal development release (Dec 12, 2026; on `dev`, not live)
+
+From the implementation brief "Med App Workspace and guide integration". Phase A (reliability), Phase B (quick capture, privacy, frozen writer copies), the in-app part of the guide integration and the G3 tone changes. Phase C (search, themes) waits for the pilot.
+
+**Sync conflicts.** Each record now carries `b`, the version it had when it last matched the Drive copy. A conflict is two copies that were both edited since that shared version. This catches the case the old rule missed: two devices that read the same Drive version and both upload. The second upload used to replace the first device's edit silently; now the first device sees the conflict on its next sync and keeps the other version for the student to choose. Records without `b` (older workspaces) fall back to the old timestamp rule until their first sync. Lessons added to the same experience on two devices are combined instead of one set being parked as "the other version". Drive's API has no conditional write for this file, so two uploads can still cross; what changed is that nothing is lost when they do. `tools/sim/drive_barrier.js` reproduces each case deterministically.
+
+**Quick capture.** "Capture a moment" on the Experiences page and on each experience. Records: what happened (required), why it stood out, type (moment, feedback, question, idea), date, an optional experience, and for feedback who gave it, a link to a strength or area for growth, and a response or next step. Captures live in `S.caps`, are always private, and are never used by any output. One or several captures from the same experience can be made into one lesson; the lesson starts private, keeps links to its captures (`it.src.caps`, `c.lessonIds`), and can be unlinked. Captures can be edited, marked reviewed, or deleted without touching lessons.
+
+**Private.** `x.priv` on an experience and `it.priv` on a lesson. Private material is left out of story suggestions and matches, interview stories, writer suggestions, writer summaries (preview, copy, print, download, finalized copies), "Download all as a document", the AMCAS activity helper, and every readable Drive doc. It stays in the student's own data: browser storage, the Drive data file and backups. Weaknesses no longer appear in story suggestions unless the student ticks "Suggest this when I'm writing essays" (`x.sugg`). Making something private warns that finalized copies, downloads and sent copies are not recalled.
+
+**Finalized writer copies.** "Finalize a copy for this writer" stores the summary's exact HTML and text in `r.sent` with a date; later edits don't change it. "Mark as shared" records a date the student reports. Each finalized copy is its own Drive doc. Deleting one says that sent copies are not recalled.
+
+**Guide links.** `config.js` holds `guideBase` and a key → article-ID map; `guideLink(key,label)` renders nothing if either is missing. Links appear on the Experiences page (log mode), a writer's summary, Base essays, feedback captures and a school's interview stories.
+
+**Tests.** `tools/sim/drive_barrier.js`, `privacy.js`, `capture.js`, `entry_check.js` join the earlier scripts. See `tools/sim/README.md`.

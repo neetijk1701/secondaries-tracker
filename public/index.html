@@ -539,6 +539,8 @@ function seed(){
   A("amcas", xRun, {type:"Extracurricular activities", hours:"600", desc:"Captain senior year. Organized the club’s first charity 10K, which raised $4,200 for the Eastside Free Clinic.", mm:true, mmText:"Running taught me to plan for the long middle of something hard. Organizing the 10K was the first time I had to ask dozens of people for help, which did not come naturally."});
   A("amcas", null, {title:"Dean’s List", type:"Honors/awards/recognitions", dates:"2021 – 2025", desc:"Seven of eight semesters."});
   A("tmdsas", xClinic, {hours:"800", desc:"Interpret Spanish and English for patients and volunteer physicians every Saturday; started teach-back and wrote the interpreter guide."});
+  N.caps=[{id:id("c"), type:"feedback", date:iso(new Date(ago(4))), expId:xClinic.id, from:"Volunteer physician", lessonIds:[], next:"Offer to walk new interpreters through it at the next orientation.", what:"Said my teach-back explanations were clearer than the printed handout, and asked me to show the new interpreters.", why:"First time someone outside the interpreter team noticed the teach-back work.", priv:true, at:ago(4)},
+    {id:id("c"), type:"question", date:iso(new Date(ago(9))), expId:"", lessonIds:[], what:"Why do some patients skip the follow-up visit even when the clinic covers the bus fare?", why:"", from:"", priv:true, at:ago(9)}];
   A("tmdsas", xLab, {hours:"2,100", desc:"Cardiac fibrosis research: optimized staining, built the lab’s blinded scoring rubric; now a research coordinator for a heart failure registry."});
   return N;
 }
@@ -548,12 +550,12 @@ function newLetterFor(s, fam, o){ const e=newLetter(s, fam); Object.assign(e, o|
 let S;
 const STASH = "secondaries-stash-v1", UNDO_RESTORE = "medapp-undo-restore-v1";
 function sampleStash(){ try{ const o=JSON.parse(localStorage.getItem(STASH)||"null"); if(o && o.schools){ const b=blank(); return Object.assign(b, o, {demo:false}); } }catch(e){} return blank(); }
-function blank(){ return {v:1, demo:false, schools:[], bases:[], essays:[], archives:[], experiences:[], recommenders:[], apps:[], acts:[], del:{}}; }
+function blank(){ return {v:1, demo:false, schools:[], bases:[], essays:[], archives:[], experiences:[], recommenders:[], apps:[], acts:[], caps:[], del:{}}; }
 // Check and fill in a saved workspace before using it. Returns null if it can't be used safely.
 function normalizeWorkspace(o){
   if(!o || typeof o!=="object" || Array.isArray(o)) return null;
   if(!Array.isArray(o.schools) || !Array.isArray(o.essays) || !Array.isArray(o.bases)) return null;
-  for(const c of ["archives","experiences","recommenders","apps","acts"]){ if(o[c]==null) o[c]=[]; else if(!Array.isArray(o[c])) return null; }
+  for(const c of ["archives","experiences","recommenders","apps","acts","caps"]){ if(o[c]==null) o[c]=[]; else if(!Array.isArray(o[c])) return null; }
   for(const c of COLLS){ if(!o[c].every(r=>r && typeof r==="object" && !Array.isArray(r) && r.id!=null)) return null; }
   if(o.del==null || typeof o.del!=="object" || Array.isArray(o.del)) o.del={};
   if(o.prefs!=null && (typeof o.prefs!=="object" || Array.isArray(o.prefs))) return null;
@@ -569,9 +571,9 @@ function load(){ let raw=null; try{ raw=localStorage.getItem(KEY); }catch(e){ re
   // Keep the unreadable bytes so nothing is lost when the next save writes a fresh workspace.
   try{ if(!localStorage.getItem(CORRUPT_KEY)) localStorage.setItem(CORRUPT_KEY, JSON.stringify({at:Date.now(), raw})); }catch(e){}
   loadProblem=true; return blank(); }
-const COLLS=["schools","bases","essays","archives","experiences","recommenders","apps","acts"];   // experiences and letter writers stay across cycles   // archives: one record per past cycle
+const COLLS=["schools","bases","essays","archives","experiences","recommenders","apps","acts","caps"];   // experiences and letter writers stay across cycles   // archives: one record per past cycle
 let SNAP=new Map();
-function recJson(r){ const {u, ...rest}=r; return JSON.stringify(rest); }
+function recJson(r){ const {u, b, ...rest}=r; return JSON.stringify(rest); }   // b: the u this record had when it last matched the Drive copy (its base)
 function snapshot(){ SNAP=new Map(); COLLS.forEach(c=>(S[c]||[]).forEach(r=>SNAP.set(c+":"+r.id, recJson(r)))); SNAP.set("meta", JSON.stringify([S.dismissed||[], S.prefs||{}])); }
 function stamp(){
   // mark records changed since the last save with a timestamp, and remember deletions
@@ -601,6 +603,8 @@ if(!S.demo && S.schools.length && !(S.prefs && S.prefs.cycle)){ S.prefs=Object.a
 /* ---------- Google Drive sync ---------- */
 // Essays are saved in a hidden app folder in the applicant's own Google Drive (drive.appdata scope).
 // This site never receives them. The browser copy stays as a fast, offline cache.
+// Links to the Navigating Premed guide, configured in config.js. Plain links: no applicant data in the URL, no tracking.
+function guideLink(key, label){ const c=window.SECONDARIES_CONFIG||{}, idv=(c.guide||{})[key]; if(!c.guideBase || !idv || !/^[a-z0-9-]+$/.test(idv)) return ""; return '<a class="small" href="'+esc(c.guideBase+idv+"/")+'" target="_blank" rel="noopener noreferrer">'+esc(label)+' ↗</a>'; }
 const GOOGLE_CLIENT_ID = (window.SECONDARIES_CONFIG && window.SECONDARIES_CONFIG.googleClientId) || "";
 const SYNC_KEY = "secondaries-sync-v1";
 const DRIVE_FILE = "secondaries.json";
@@ -682,15 +686,21 @@ const Sync = (function(){
         const lose = a && b ? (win===a ? b : a) : null;
         if(tomb && tomb >= (win.u||0)) return;
         win = JSON.parse(JSON.stringify(win));
-        const la=a&&(a.u||0)>since, rb=b&&(b.u||0)>seen;
-        if(lose && la && rb){ const before=conflicts;
+        // A true conflict: both copies were edited since the version they share. Records carry b (their base), so two
+        // computers that both read the same Drive version and both upload are caught even after one upload "succeeded".
+        const both = a && b && (a.u||0)!==(b.u||0);
+        const real = !both ? false : (a.b!=null && b.b!=null) ? !((b.b||0)>=(a.u||0) || (a.b||0)>=(b.u||0)) : ((a.u||0)>since && (b.u||0)>seen);
+        if(lose && real){ const before=conflicts; let bump=false;
+          // Lessons added on different computers within one experience: keep both sets of lessons (same lesson edited twice keeps the newer text; the other stays in the kept copy below).
+          if(c==="experiences"){ const ids=new Set((win.items||[]).map(i=>i.id)); const extra=(lose.items||[]).filter(i=>i && !ids.has(i.id)); if(extra.length){ win.items=(win.items||[]).concat(JSON.parse(JSON.stringify(extra))); bump=true; } }
           // Experiences and letter writers: keep the other computer's whole record so nothing is silently lost.
-          if((c==="experiences" || c==="recommenders" || c==="acts" || c==="schools") && recJson({...lose, alt:undefined})!==recJson({...win, alt:undefined})){ const {alt, ...rest}=lose; win.alt={at:lose.u||Date.now(), data:JSON.parse(JSON.stringify(rest))}; conflicts++; }
+          const differs = c==="experiences" ? (recJson({...lose, alt:undefined, items:undefined})!==recJson({...win, alt:undefined, items:undefined}) || (lose.items||[]).some(i=>{ const w=(win.items||[]).find(x=>x.id===i.id); return !w || JSON.stringify(w)!==JSON.stringify(i); })) : recJson({...lose, alt:undefined})!==recJson({...win, alt:undefined});
+          if((c==="experiences" || c==="recommenders" || c==="acts" || c==="schools") && differs){ const {alt, ...rest}=lose; win.alt={at:lose.u||Date.now(), data:JSON.parse(JSON.stringify(rest))}; conflicts++; }
           if(c==="essays" && (lose.vers||[]).length){ const have=new Set((win.vers||[]).map(v=>v.text)); let top=Math.max(0,...(win.vers||[]).map(v=>v.n)); (lose.vers||[]).forEach(v=>{ if(!have.has(v.text)){ win.vers=(win.vers||[]).concat([{...v, n:++top, note:(v.note?v.note+" ":"")+"(from another computer)"}]); have.add(v.text); conflicts++; } }); }
           if(c==="essays" && lose.text && lose.text.trim() && lose.text!==win.text){ win.prev=(win.prev||[]).filter(p=>p.text!==lose.text).concat([{text:lose.text, at:lose.u||Date.now()}]).slice(-3); conflicts++; }
           if(c==="bases"){ const texts=new Set(win.versions.map(v=>v.text)); lose.versions.forEach(v=>{ if(!texts.has(v.text)){ win.versions.push({...v, v:(win.versions.length? win.versions[win.versions.length-1].v:0)+1, note:(v.note?v.note+" ":"")+"(from another computer)"}); texts.add(v.text); conflicts++; } }); }
           // The kept copy must win on the other device too, or the other version would be dropped there.
-          if(conflicts>before) win.u=Math.max(a.u||0, b.u||0)+1;
+          if(conflicts>before || bump) win.u=Math.max(a.u||0, b.u||0)+1;
         }
         res.push(win);
       });
@@ -712,6 +722,8 @@ const Sync = (function(){
     const files={...(b.files||{})}; Object.entries(a.files||{}).forEach(([k,v])=>{ const o=files[k]; if(!o || (v.mt||"")>=(o.mt||"")) files[k]=v; });
     return {root:a.root||b.root||"", folders:{...(b.folders||{}), ...(a.folders||{})}, files, at:Math.max(a.at||0, b.at||0)};
   }
+  // Everything here now matches Drive: remember each record's version as its base for the next conflict check.
+  function markBase(){ COLLS.forEach(c=>(S[c]||[]).forEach(r=>{ r.b=r.u||0; })); try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} }
   function maxU(o){ let m=0; COLLS.forEach(c=>(o[c]||[]).forEach(r=>{ if((r.u||0)>m) m=r.u; })); return m; }
   function payload(){ const o=JSON.parse(JSON.stringify(S)); delete o.demo; return o; }
   const editing = ()=>{ const a=document.activeElement; return a && (a.tagName==="TEXTAREA" || (a.tagName==="INPUT" && a.type!=="checkbox")); };
@@ -747,6 +759,7 @@ const Sync = (function(){
         // Only clear "needs upload" if nothing changed while this upload was in flight.
         if(st.dirty){ const g=gen; const r=await updateFile(st.fileId, payload()); st.version=String(r.version||""); if(gen===g) st.dirty=false; else again=true; }
       }
+      if(!st.dirty) markBase();
       st.syncedAt=Date.now(); st.remoteMaxU=maxU(S); lastOk=st.syncedAt; persist(); setStatus(st.dirty? "busy" : "ok");
       if(conflicts) toast("Some things were edited on two computers at once. The newer version is shown, and the other one was kept. Look for the note at the top of each.", 7000);
     } catch(e){
@@ -1327,6 +1340,11 @@ function importFields(x){ const o={}; EXP_FIELDS.forEach(f=>{ if(x[f]!==undefine
   if(o.hours!==undefined && !(+o.hours>=0)) delete o.hours;
   o.items=(x.items||[]).map(it=>{ const n=newItem({}); Object.keys(it||{}).forEach(k=>{ if(k!=="id") n[k]=JSON.parse(JSON.stringify(it[k])); }); n.head=n.head||""; n.text=n.text||""; n.tags=n.tags||[]; return n; });
   return o; }
+// Private: a whole experience (x.priv) or one lesson (it.priv). Private material never leaves the student's own view:
+// no story suggestions, no letter-writer summaries, no readable Drive docs. Captures are always private.
+function isPriv(x, it){ return !!((x && x.priv) || (it && it.priv)); }
+function pubItems(x){ return x && !x.priv ? (x.items||[]).filter(it=>!it.priv) : []; }
+const CAP_TYPES={moment:"Moment", feedback:"Feedback", question:"Question", idea:"Idea"};
 function newItem(o){ return Object.assign({id:id("i"), head:"", text:"", tags:[], from:[]}, o||{}); }
 // each experience is written up when it ends (or revised while it's ongoing): what I did, what I learned
 const MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
@@ -1346,7 +1364,7 @@ function yearOf(x){ if(x.ongoing) return "Now"; const v=x.end||x.start; if(v) re
 // Where someone is in the process decides which tabs they see and what the checklist asks for.
 // Undefined (people who used the app before stages existed) shows everything.
 const STAGES = {
-  log:{label:"Not applying yet", sub:"Keep an experience log now; it turns into letters, essays and interview answers later.", tabs:["experiences"]},
+  log:{label:"Not applying yet", sub:"Keep track of what you’re doing and learning. Later it can help with letters, essays and interviews.", tabs:["experiences"]},
   primary:{label:"Getting ready to apply", sub:"Personal statement and activities for AMCAS, TMDSAS or AACOMAS.", tabs:["next","primary","experiences"]},
   secondaries:{label:"Secondaries are arriving", sub:"Add schools as their secondaries come in and reuse what you write.", tabs:["next","schools","primary","experiences"]},
   interviews:{label:"Interviews and decisions", sub:"Invites, interview prep, thank-you notes, update letters and decisions.", tabs:["next","cycle","schools","experiences"]}
@@ -1375,7 +1393,7 @@ function setStage(k){
 }
 const ABOUT_STARTERS = ["Why medicine?","Career goals: medicine","Career goals: research","Do I prefer group work or individual work? Why?","What should my letter writers know about me?"];
 // every story: an experience's summary, or one of its lessons
-function allStories(){ const out=[]; (S.experiences||[]).forEach(x=>{ if((x.summary||x.doing) && x.kind!=="strength") out.push({x, it:null, key:x.id+"|", head:x.title, sub:EXP_ONE[x.kind], text:x.kind==="weakness"? [x.summary, x.doing&&("What I’m doing about it: "+x.doing)].filter(Boolean).join("\n\n") : x.summary}); (x.items||[]).forEach(it=>{ const generic=!it.head || /^reflections?$/i.test(it.head); out.push({x, it, key:x.id+"|"+it.id, head:generic? x.title : it.head, sub:generic? (it.head||EXP_ONE[x.kind]) : x.title, text:it.text||""}); }); }); return out; }
+function allStories(){ const out=[]; (S.experiences||[]).forEach(x=>{ if(x.priv || (x.kind==="weakness" && !x.sugg)) return; if((x.summary||x.doing) && x.kind!=="strength") out.push({x, it:null, key:x.id+"|", head:x.title, sub:EXP_ONE[x.kind], text:x.kind==="weakness"? [x.summary, x.doing&&("What I’m doing about it: "+x.doing)].filter(Boolean).join("\n\n") : x.summary}); pubItems(x).forEach(it=>{ const generic=!it.head || /^reflections?$/i.test(it.head); out.push({x, it, key:x.id+"|"+it.id, head:generic? x.title : it.head, sub:generic? (it.head||EXP_ONE[x.kind]) : x.title, text:it.text||""}); }); }); return out; }
 function storyByKey(k){ return allStories().find(s=>s.key===k); }
 // stories that fit a prompt: shared words weighted by rarity, plus which kind of story usually answers that prompt type
 function storyMatches(promptText, fam, n){
@@ -1400,8 +1418,8 @@ function suggestForWriter(r){
   const ctx=[r.role, r.together, r.highlight, (exp(r.shared)||{}).title].filter(Boolean).join(" ");
   const tk=t=>new Set(((t||"").toLowerCase().match(/[a-z]{4,}/g)||[]).filter(w=>!STOP.has(w)).map(stem));
   const q=tk(ctx);
-  const score=x=>{ const w=tk(x.title+" "+x.org+" "+x.summary+" "+(x.items||[]).map(i=>i.head+" "+i.text).join(" ")); let n=0; q.forEach(z=>{ if(w.has(z)) n++; }); return n+(kinds.indexOf(x.kind)>=0? (3-kinds.indexOf(x.kind))*2 : -5); };
-  const exps=X.filter(x=>x.id!==r.shared && ["research","clinical","activity"].includes(x.kind)).map(x=>({x, sc:score(x)})).filter(o=>o.sc>0).sort((a,b)=>b.sc-a.sc).slice(0, r.kind==="committee"?6:3).map(o=>o.x);
+  const score=x=>{ const w=tk(x.title+" "+x.org+" "+x.summary+" "+pubItems(x).map(i=>i.head+" "+i.text).join(" ")); let n=0; q.forEach(z=>{ if(w.has(z)) n++; }); return n+(kinds.indexOf(x.kind)>=0? (3-kinds.indexOf(x.kind))*2 : -5); };
+  const exps=X.filter(x=>x.id!==r.shared && !x.priv && ["research","clinical","activity"].includes(x.kind)).map(x=>({x, sc:score(x)})).filter(o=>o.sc>0).sort((a,b)=>b.sc-a.sc).slice(0, r.kind==="committee"?6:3).map(o=>o.x);
   const chosen=[exp(r.shared), ...exps].filter(Boolean);
   const tagged=new Set(chosen.flatMap(x=>(x.items||[]).flatMap(i=>i.tags||[])));
   const words=new Set(chosen.flatMap(x=>[...tk(x.title+" "+x.org)]));
@@ -1485,18 +1503,75 @@ function undoBanner(){ let undo=false; try{ undo=ui.undoRestore!==false && !!loc
 function vExperiences(){
   ui.expView=ui.expView||"stories";
   let h = undoBanner() + (logMode()? contactCard() : '') + (logMode()
-    ? '<div class="row" style="justify-content:space-between; align-items:flex-end"><div><h1>Experience log</h1><p class="sub" style="margin-bottom:0">Write up each experience when it ends, while you still remember the details. Years from now those write-ups become specific letters of recommendation, ready-made AMCAS activities and secondary essays, and answers for interviews. When you apply, turn on the application tools and everything here is waiting.</p></div><span class="row"><button class="ghost" data-act="exp-intro">How this works</button><button data-act="applying-on">I’m applying this cycle</button></span></div><div style="height:14px"></div>'
+    ? '<div class="row" style="justify-content:space-between; align-items:flex-end"><div><h1>Experience log</h1><p class="sub" style="margin-bottom:0">Keep track of what you’re doing, what you’re learning, and how you’re changing. Over time, you may notice patterns in your interests, strengths, limitations and aspirations. When you apply, this record can also help you explain who you are and what you’ve done. Write things down while they’re fresh; you can work out what they meant later. When you apply, turn on the application tools and everything here is waiting.</p></div><span class="row"><button class="ghost" data-act="exp-intro">How this works</button><button data-act="applying-on">I’m applying this cycle</button></span></div>'+(guideLink("reflect","Guide: ordinary stories, real reflections")?'<p class="small" style="margin:6px 0 0">'+guideLink("reflect","Guide: ordinary stories, real reflections")+'</p>':'')+'<div style="height:14px"></div>'
     : '<h1>Experiences</h1><p class="sub">What you’ve done, what it taught you, and what it shows about you. This stays with you from cycle to cycle. Essays and interview prep pull stories from here, and each letter writer can get a summary tailored to them. <button class="ghost small" data-act="exp-intro" style="padding:0">How this works</button>'+(!S.schools.length && !(S.apps||[]).some(a=>a.submitted)?' <button class="ghost small" data-act="applying-off" style="padding:0">Not applying yet? Show only the log</button>':'')+'</p>');
   if(logMode()) h+=checklistHtml();
   h+='<div class="row" style="justify-content:space-between; margin-bottom:14px"><span class="seg" role="group" aria-label="View"><button data-act="exp-view" data-v="stories" aria-pressed="'+(ui.expView==="stories")+'">Experiences</button><button data-act="exp-view" data-v="self" aria-pressed="'+(ui.expView==="self")+'">Strengths &amp; weaknesses</button><button data-act="exp-view" data-v="writers" aria-pressed="'+(ui.expView==="writers")+'">Letter writers'+((S.recommenders||[]).length?' ('+S.recommenders.length+')':'')+'</button></span>'+
     '<label class="chk small">Your name <input id="pref-name" value="'+esc(prefs().name||"")+'" placeholder="For letter-writer summaries" style="width:200px"></label></div>';
   return h+(ui.expView==="writers"? vWriters() : ui.expView==="self"? vSelf() : vStories());
 }
+// ---------- quick capture: a moment, feedback, question or idea, saved in seconds and private by default ----------
+// A capture is raw material: {id, expId, date (when it happened), at (created), what, why, type, from, next, selfId, priv:true, lessonIds:[]}.
+// It never leaves the student's own view. Turning captures into a lesson is a deliberate step; the lesson starts private.
+// What marking something private can't undo: copies already finalized, downloaded, sent or synced.
+function privNote(texts){ const t=texts.filter(z=>z && z.trim().length>12).map(z=>esc(z.trim()).slice(0,60)); let n=0;
+  (S.recommenders||[]).forEach(r=>(r.sent||[]).forEach(c=>{ if(t.some(z=>c.html.includes(z))) n++; }));
+  return (n? " "+n+" finalized writer cop"+(n===1?"y includes":"ies include")+" it and stay as they were." : "")+" Copies already downloaded or sent aren’t recalled"+(prefs().mirror?"; your Drive docs are rewritten without it at the next update (Drive’s version history may keep the old text).":"."); }
+function capLessons(c){ const out=[]; (c.lessonIds||[]).forEach(lid=>{ (S.experiences||[]).forEach(x=>{ const it=(x.items||[]).find(i=>i.id===lid); if(it) out.push({x,it}); }); }); return out; }
+function capReviewed(c){ return capLessons(c).length>0 || !!c.done; }
+function capForm(){
+  const X=(S.experiences||[]).filter(x=>STORY_KINDS.includes(x.kind)), SELF=(S.experiences||[]).filter(x=>(x.kind==="strength"||x.kind==="weakness") && x.title);
+  const c=ui.capEdit? (S.caps||[]).find(z=>z.id===ui.capEdit)||{} : {type:ui.capType||"moment", expId:ui.capExp||"", date:iso(today())};
+  const fb=(c.type||"moment")==="feedback";
+  return '<form class="panel" data-form="cap-add" style="margin-bottom:14px"><div class="ph"><h2 style="flex:1">'+(ui.capEdit?'Edit capture':'Capture a moment')+'</h2><button type="button" class="ghost" data-act="cap-close">Close</button></div><div class="pb stack">'+
+    (ui.capEdit?'':'<p style="margin:0">Something surprised you, went wrong, made you think, or mattered to you? Write it down while it’s fresh. You don’t have to know what it means yet.</p>')+
+    '<p class="small muted" style="margin:0">Private: only you see captures. They stay out of story suggestions, letter-writer summaries and Drive docs. If Drive sync is on, they’re in your own Drive data file. Do not record patient names, record numbers or other identifying details, including combinations that could identify someone.</p>'+
+    '<label class="f">What happened?<textarea id="cap-what" rows="3" required>'+esc(c.what||"")+'</textarea></label>'+
+    '<label class="f">Why did it stand out? (optional, “not sure yet” is fine)<textarea id="cap-why" rows="2">'+esc(c.why||"")+'</textarea></label>'+
+    '<div class="grid-f"><label class="f">Type<select id="cap-type">'+Object.entries(CAP_TYPES).map(([k,l])=>'<option value="'+k+'"'+((c.type||"moment")===k?' selected':'')+'>'+l+'</option>').join("")+'</select></label>'+
+    '<label class="f">When it happened<input type="date" id="cap-date" value="'+esc(c.date||iso(today()))+'"></label>'+
+    '<label class="f">Experience (optional)<select id="cap-exp"><option value="">Personal / not sure yet</option>'+X.map(x=>'<option value="'+x.id+'"'+(c.expId===x.id?' selected':'')+'>'+esc(x.title||"Untitled")+'</option>').join("")+'</select></label></div>'+
+    '<div id="cap-fb" class="stack"'+(fb?'':' hidden')+'><div class="grid-f"><label class="f">Who or where (optional; a role is enough)<input id="cap-from" value="'+esc(c.from||"")+'" placeholder="e.g. My research mentor"></label>'+
+      (SELF.length?'<label class="f">Related strength or area to grow (optional)<select id="cap-self"><option value="">None</option>'+SELF.map(x=>'<option value="'+x.id+'"'+(c.selfId===x.id?' selected':'')+'>'+esc(x.title)+(x.kind==="weakness"?' (growing)':'')+'</option>').join("")+'</select></label>':'')+'</div>'+
+      '<div>'+guideLink("feedback","Guide: when someone gives you difficult feedback")+'</div><label class="f">Your response or next step (optional; you can disagree or be unsure)<textarea id="cap-next" rows="2">'+esc(c.next||"")+'</textarea></label></div>'+
+    '<div class="row"><button class="primary" type="submit">'+(ui.capEdit?'Save changes':'Save capture')+'</button></div></div></form>';
+}
+function capLi(c, inExp){
+  const x=c.expId && exp(c.expId), L=capLessons(c), self=c.selfId && exp(c.selfId);
+  const X=(S.experiences||[]).filter(y=>STORY_KINDS.includes(y.kind));
+  return '<li><div class="main">'+(inExp && !L.length?'<label class="chk small" style="margin-bottom:4px"><input type="checkbox" class="cap-sel" value="'+c.id+'"'+((ui.capSel||[]).includes(c.id)?' checked':'')+'> Select</label>':'')+
+    '<div class="row"><span class="chip">'+esc(CAP_TYPES[c.type]||"Moment")+'</span><span class="small muted">'+esc(c.date?dayLabel(c.date):"")+(x&&!inExp?' · '+esc(x.title||"Untitled"):'')+(c.from?' · '+esc(c.from):'')+(self?' · '+esc(self.title):'')+'</span></div>'+
+    '<div style="margin-top:4px; white-space:pre-wrap">'+esc(c.what||"")+'</div>'+(c.why?'<div class="small muted" style="margin-top:2px; white-space:pre-wrap">Why it stood out: '+esc(c.why)+'</div>':'')+(c.next?'<div class="small muted" style="margin-top:2px; white-space:pre-wrap">Next: '+esc(c.next)+'</div>':'')+
+    (L.length?'<div class="small" style="margin-top:4px">In lesson: '+L.map(o=>'<button class="ghost small" style="padding:0" data-act="open-exp" data-id="'+o.x.id+'">'+esc(o.it.head||"Untitled lesson")+'</button>').join(", ")+'</div>':'')+'</div>'+
+    '<div class="stack" style="gap:6px; align-items:flex-end">'+(x?(L.length?'':'<button data-act="cap-lesson" data-id="'+c.id+'">Turn into a lesson</button>'):
+      (X.length?'<select class="cap-pick" data-id="'+c.id+'" aria-label="Experience for this capture"><option value="">Attach to an experience…</option>'+X.map(y=>'<option value="'+y.id+'">'+esc(y.title||"Untitled")+'</option>').join("")+'</select>':''))+
+    '<button class="ghost small" data-act="cap-edit" data-id="'+c.id+'">Edit</button>'+(!L.length?'<button class="ghost small" data-act="cap-done" data-id="'+c.id+'">'+(c.done?'Back to unreviewed':'Mark reviewed')+'</button>':'')+
+    confirmBtn("cap-del:"+c.id,"Delete","Delete this capture"+(L.length?' (the lesson stays)':''))+'</div></li>';
+}
+function capInbox(){
+  const all=(S.caps||[]), caps=all.filter(c=>!capReviewed(c)).sort((a,b)=>(b.date||"").localeCompare(a.date||"")), old=all.filter(capReviewed);
+  if(!all.length) return '';
+  return '<div class="panel" style="margin-bottom:14px"><div class="ph"><h2 style="flex:1">Captured moments</h2><span class="small muted">'+caps.length+' to review · private</span></div>'+
+    (caps.length?'<ul class="list">'+caps.slice(0, ui.capAll?999:5).map(c=>capLi(c,false)).join("")+'</ul>':'<div class="pb small muted">Nothing waiting. Captures you’ve reviewed are kept below.</div>')+
+    (caps.length>5?'<div class="pb"><button class="ghost small" data-act="cap-all">'+(ui.capAll?'Show fewer':'Show all '+caps.length)+'</button></div>':'')+
+    (old.length?'<details class="pb" style="border-top:1px solid var(--line-soft)"><summary class="small" style="cursor:pointer">Reviewed ('+old.length+')</summary><ul class="list">'+old.sort((a,b)=>(b.date||"").localeCompare(a.date||"")).map(c=>capLi(c,false)).join("")+'</ul></details>':'')+'</div>';
+}
+// One lesson from one or more captures (same experience). Raw notes stay in the captures; the lesson starts private.
+function capToLesson(list){
+  list=list.filter(Boolean); if(!list.length) return null; const x=exp(list[0].expId); if(!x) return null;
+  list.sort((a,b)=>(a.date||"").localeCompare(b.date||""));
+  const head=list.length===1? (list[0].what||"").split(/[.!?\n]/)[0].trim().slice(0,70) : "";
+  const text=list.map(c=>(list.length>1&&c.date?dayLabel(c.date)+": ":"")+(c.what||"").trim()+(c.why?"\n"+c.why.trim():"")+(c.next?"\nNext: "+c.next.trim():"")).join("\n\n");
+  const it=newItem({head, text, priv:true, src:{caps:list.map(c=>c.id), date:list[0].date||"", type:list.length===1?(list[0].type||"moment"):"moment", from:list.length===1?(list[0].from||""):""}});
+  x.items=x.items||[]; x.items.push(it); x.wu=Date.now(); list.forEach(c=>{ c.lessonIds=(c.lessonIds||[]).concat([it.id]); }); ui.capSel=[]; return {x, it};
+}
 function vStories(){
   const X=S.experiences||[];
-  let h='<div class="row" style="margin-bottom:14px"><select id="exp-new-kind" aria-label="Kind of experience">'+STORY_KINDS.map(k=>'<option value="'+k+'">'+EXP_ONE[k]+'</option>').join("")+'</select><button class="primary" data-act="exp-add">Add</button><button data-act="exp-import">'+(ui.expImport?'Close import':'Import from a document')+'</button>'+(X.length?'<button class="ghost" data-act="exp-export">Download all as a document</button>':'')+'</div>';
+  let h='<div class="row" style="margin-bottom:14px"><select id="exp-new-kind" aria-label="Kind of experience">'+STORY_KINDS.map(k=>'<option value="'+k+'">'+EXP_ONE[k]+'</option>').join("")+'</select><button class="primary" data-act="exp-add">Add</button><button data-act="exp-import">'+(ui.expImport?'Close import':'Import from a document')+'</button><button data-act="cap-open">Capture a moment</button>'+(X.length?'<button class="ghost" data-act="exp-export">Download all as a document</button>':'')+'</div>';
   if(ui.expImport) h+=importPanel();
-  if(!X.some(x=>STORY_KINDS.includes(x.kind)) && !ui.expImport) h+='<div class="panel"><div class="pb stack"><h2>Start your experience log</h2><p style="margin:0">The details that make an application specific fade fast: the patient who stuck with you, the experiment that failed for months, what you did about it. Writing each experience up when it ends gets you stronger letters (your recommenders will have specifics), a much faster application summer (activities and secondaries draw on the same stories), and answers ready for interviews. Start whenever you start, even freshman year. For each research or clinical experience, and your main activities:</p><ul style="margin:0; padding-left:20px"><li><b>When it ends, write it up.</b> What you did: the project or role, in a paragraph, plus who supervised you and your hours. What you learned: two to four lessons, each with a one-line headline and the story behind it.</li><li><b>For things that run for years</b>, keep one write-up and revise it as you go (“Last spring we found… This fall I…”).</li></ul><p style="margin:0">Then add a few <b>strengths</b> with evidence from two or three experiences each, and <b>reflections</b> such as your career goals or whether you prefer group or individual work. Already have a document like this? Use <b>Import from a document</b>.</p></div></div>';
+  if(ui.capOpen) h+=capForm();
+  h+=capInbox();
+  if(!X.some(x=>STORY_KINDS.includes(x.kind)) && !ui.expImport) h+='<div class="panel"><div class="pb stack"><h2>Start your experience log</h2><p style="margin:0">Keep track of what you’re doing, what you’re learning, and how you’re changing. Over time, you may notice patterns in your interests, strengths, limitations and aspirations. When you apply, this record can also help you explain who you are and what you’ve done. Details fade fast: the patient who stuck with you, the experiment that failed for months, what you did about it. Start whenever you start, even freshman year. Some suggestions, not requirements:</p><ul style="margin:0; padding-left:20px"><li><b>When it ends, write it up.</b> What you did: the project or role, in a paragraph, plus who supervised you and your hours. What you learned: a lesson or more, each with a one-line headline and the story behind it. If you don’t know yet what it meant, use <b>Capture a moment</b> and come back to it.</li><li><b>For things that run for years</b>, keep one write-up and revise it as you go (“Last spring we found… This fall I…”).</li></ul><p style="margin:0">Later, if it helps, name a <b>strength</b> or two with moments that show it, and add <b>reflections</b> such as your career goals or whether you prefer group or individual work. Already have a document like this? Use <b>Import from a document</b>.</p></div></div>';
   const ST=X.filter(x=>STORY_KINDS.includes(x.kind));
   const totH=ST.reduce((a,x)=>a+expHours(x),0);
   if(ST.length) h+='<p class="small muted" style="margin:-4px 0 12px">'+ST.length+' experience'+(ST.length===1?'':'s')+(totH? ' · about '+totH.toLocaleString()+' hours in all' : '')+'</p>';
@@ -1518,8 +1593,8 @@ function vSelf(){
   const card=(x,extra)=>'<li><div class="main"><b>'+esc(x.title||"Untitled")+'</b>'+(x.summary?'<div class="small muted" style="margin-top:2px">'+esc(x.summary.slice(0,140))+(x.summary.length>140?'…':'')+'</div>':'')+'<div class="chips">'+extra+'</div></div><button data-act="open-exp" data-id="'+x.id+'">Open</button></li>';
   let h='<div class="two-col">';
   h+='<div class="panel" data-tour="strengths"><div class="ph"><h2 style="flex:1">Strengths</h2><button data-act="exp-add-self" data-k="strength">Add</button></div>'+
-    '<div class="pb small muted" style="border-bottom:1px solid var(--line-soft)">Name a strength, then back it with moments from two or three experiences. Tag lessons on the Experiences tab and they count here too.</div>'+
-    (st.length?'<ul class="list">'+st.map(x=>{ const n=evidenceCount(x); return card(x,'<span class="chip'+(n>=2?' good':' warn')+'">'+n+' piece'+(n===1?'':'s')+' of evidence</span>'+(n<2?'<span class="chip">Add another</span>':'')); }).join("")+'</ul>':'<div class="empty small">No strengths yet.</div>')+'</div>';
+    '<div class="pb small muted" style="border-bottom:1px solid var(--line-soft)">Name a strength if one stands out, and back it with moments from your experiences. Tag lessons on the Experiences tab and they show here too.</div>'+
+    (st.length?'<ul class="list">'+st.map(x=>{ const n=evidenceCount(x); return card(x,'<span class="chip'+(n?' good':'')+'">'+n+' moment'+(n===1?'':'s')+'</span>'); }).join("")+'</ul>':'<div class="empty small">No strengths yet.</div>')+'</div>';
   h+='<div class="panel"><div class="ph"><h2 style="flex:1">Weaknesses</h2><button data-act="exp-add-self" data-k="weakness">Add</button></div>'+
     '<div class="pb small" style="border-bottom:1px solid var(--line-soft); background:var(--accent-soft)"><b>These are about growth.</b> When programs ask about a weakness, they want self-awareness and progress, not a confession. For each one: name it honestly, give a real example of how it shows up, say what you’re doing about it, and collect signs you’re improving. They stay private unless you choose to share one.</div>'+
     (wk.length?'<ul class="list">'+wk.map(x=>{ const n=evidenceCount(x); return card(x,(x.doing?'<span class="chip acc">Working on it</span>':'<span class="chip warn">Add what you’re doing about it</span>')+(n?'<span class="chip good">'+n+' sign'+(n===1?'':'s')+' of progress</span>':'')); }).join("")+'</ul>':'<div class="empty small">No weaknesses yet.</div>')+'</div>';
@@ -1547,7 +1622,7 @@ function vExp(x){
   const k=x.kind, strengths=strengthNames().filter(t=>t!==x.title), weaknesses=weaknessNames().filter(t=>t!==x.title), selfk=SELF_KINDS.includes(k);
   let h='<button class="ghost back" data-act="'+(selfk?'back-self':'back-exp')+'">← '+(selfk?'Strengths &amp; weaknesses':'Experiences')+'</button>';
   if(x.alt && x.alt.data){ const o=x.alt.data, diffs=["title","org","summary","start","end","hours","contact","contactEmail"].filter(f=>(o[f]||"")!==(x[f]||"")).length + (JSON.stringify(o.items||[])!==JSON.stringify(x.items||[])?1:0);
-    h+='<div class="banner info" style="margin-bottom:12px"><div class="grow small"><strong>This was edited on two computers at once.</strong> You’re seeing the newer version. The other one ('+(diffs? diffs+' part'+(diffs===1?'':'s')+' differ' : 'small differences')+') is kept until you choose.<details style="margin-top:6px"><summary style="cursor:pointer">See the other version</summary><div style="white-space:pre-wrap; margin-top:6px">'+esc([o.title, o.org, o.summary].filter(Boolean).join("\n"))+((o.items||[]).length? "\n\n"+esc((o.items||[]).map(it=>"• "+(it.title||"")+(it.text?": "+it.text:"")).join("\n")) : "")+'</div></details></div><button data-act="exp-alt-use" data-id="'+x.id+'">Use the other version</button><button class="ghost" data-act="exp-alt-drop" data-id="'+x.id+'">Keep this one</button></div>'; }
+    h+='<div class="banner info" style="margin-bottom:12px"><div class="grow small"><strong>This was edited on two computers at once.</strong> You’re seeing the newer version. The other one ('+(diffs? diffs+' part'+(diffs===1?'':'s')+' differ' : 'small differences')+') is kept until you choose.<details style="margin-top:6px"><summary style="cursor:pointer">See the other version</summary><div style="white-space:pre-wrap; margin-top:6px">'+esc([o.title, o.org, o.summary].filter(Boolean).join("\n"))+((o.items||[]).length? "\n\n"+esc((o.items||[]).map(it=>"• "+(it.head||"")+(it.text?": "+it.text:"")).join("\n")) : "")+'</div></details></div><button data-act="exp-alt-use" data-id="'+x.id+'">Use the other version</button><button class="ghost" data-act="exp-alt-drop" data-id="'+x.id+'">Keep this one</button></div>'; }
   h+='<div class="grid-f" style="margin-bottom:12px"><label class="f" style="grid-column:1/-1">Title<input id="xt-'+x.id+'" data-bind="exp:'+x.id+':title" value="'+esc(x.title)+'" style="font-weight:700; font-size:18px"></label>'+
     (selfk?'':'<label class="f">Where<input id="xo-'+x.id+'" data-bind="exp:'+x.id+':org" value="'+esc(x.org)+'" placeholder="e.g. MD Anderson Cancer Center"></label><label class="f">Hours<input type="number" min="0" id="xh-'+x.id+'" data-bind="exp:'+x.id+':hours" value="'+esc(x.hours!==undefined&&x.hours!==""?x.hours:"")+'" placeholder="'+(expHours(x)?'≈ '+expHours(x).toLocaleString()+' estimated':'Total, roughly')+'"></label><label class="f">Or hours per week<input type="number" min="0" step="0.5" id="xw-'+x.id+'" data-bind="exp:'+x.id+':hpw" value="'+esc(x.hpw||"")+'" placeholder="e.g. 6"><span class="small muted" id="xw-hint-'+x.id+'">'+((+x.hpw>0 && !(x.hours!==undefined&&x.hours!=="") && expHours(x))? "≈ "+expHours(x).toLocaleString()+" hours so far" : "We’ll estimate the total from your dates")+'</span></label>'+
       '<label class="f">Started<input type="month" id="xsd-'+x.id+'" data-bind="exp:'+x.id+':start" value="'+esc(x.start||"")+'"></label><label class="f">Ended<input type="month" id="xed-'+x.id+'" data-bind="exp:'+x.id+':end" value="'+esc(x.end||"")+'"'+(x.ongoing?' disabled':'')+((x.start&&x.end&&!x.ongoing&&x.end<x.start)?' aria-invalid="true" aria-describedby="xe-warn-'+x.id+'"':'')+'>'+((x.start&&x.end&&!x.ongoing&&x.end<x.start)?'<span class="small" id="xe-warn-'+x.id+'" style="color:var(--bad)">Ended is before Started. Check the dates.</span>':'')+'</label><label class="chk" style="align-self:end; padding-bottom:8px"><input type="checkbox" id="xg-'+x.id+'" data-bind="exp:'+x.id+':ongoing"'+(x.ongoing?' checked':'')+'> Still doing this</label>'+
@@ -1562,11 +1637,18 @@ function vExp(x){
     const nud=writeupNudge(x); if(nud) h+='<p class="small" style="margin:12px 0 0; padding:8px 10px; border-radius:8px; background:var(--warn-soft)"><b>'+esc(nud)+'.</b> '+(x.ongoing?'For something that runs a long time, keep one write-up and revise it: add what’s new and what it’s taught you.':'What you did, and two to four lessons: what happened, what you did about it, and what you do differently now.')+'</p>';
   }
   if(k==="weakness") h+='<label class="f" style="margin-top:10px">What I’m doing about it<textarea id="xw-'+x.id+'" rows="3" data-bind="exp:'+x.id+':doing" placeholder="Concrete steps: e.g. I set a rule to ask after a day of being stuck, and I bring a list of questions to weekly check-ins.">'+esc(x.doing||"")+'</textarea></label>';
+  h+='<div class="row" style="margin-top:10px"><button class="chip'+(x.priv?' warn':'')+'" style="cursor:pointer" data-act="exp-priv-all" aria-pressed="'+!!x.priv+'">'+(x.priv?'Private: only you see this experience':'Make this whole experience private')+'</button><span class="small muted">'+(x.priv?'It stays out of story suggestions, letter-writer summaries and your Drive docs. Click to allow it again.':'Private material stays out of story suggestions, letter-writer summaries and your Drive docs.')+'</span></div>';
+  if(k==="weakness") h+='<label class="chk small" style="margin-top:8px"><input type="checkbox" data-act-change="exp-sugg"'+(x.sugg?' checked':'')+'> Suggest this when I’m writing essays or preparing interview stories (off unless you turn it on)</label>';
+  if(!selfk){ const caps=(S.caps||[]).filter(c=>c.expId===x.id && !capReviewed(c)), sel=(ui.capSel||[]).filter(i=>caps.some(c=>c.id===i));
+    h+='<div class="row" style="margin-top:14px"><button data-act="cap-open" data-x="'+x.id+'">Capture a moment</button>'+(caps.length?'<span class="small muted">'+caps.length+' captured here, not yet in a lesson</span>':'')+'</div>';
+    if(ui.capOpen) h+='<div style="margin-top:10px">'+capForm()+'</div>';
+    if(caps.length) h+='<div class="panel" style="margin-top:10px"><div class="ph"><h2 style="flex:1">Captured for this experience</h2>'+(sel.length>1?'<button class="primary" data-act="cap-lesson-sel">Make one lesson from '+sel.length+'</button>':'<span class="small muted">Select two or more to combine them</span>')+'</div><ul class="list">'+caps.map(c=>capLi(c, true)).join("")+'</ul></div>'; }
   h+='<div class="panel" data-tour="lessons" style="margin-top:14px"><div class="ph"><h2 style="flex:1">'+EXP_ITEMS[k]+'</h2><button data-act="exp-item-add">Add</button></div><div class="pb stack">';
-  if(!(x.items||[]).length) h+='<p class="small muted" style="margin:0">'+(k==="strength"?'Add a moment from two or three experiences that shows this strength.':k==="weakness"?'Add moments that show you’re improving: feedback you acted on, a time you handled it better. You can also tag lessons on the Experiences tab.':k==="reflection"?'Optional: break this into parts, like “Medicine” and “Research”.':'Add two to four lessons. Give each a one-line headline and tell the story: what happened, what you did about it, and what you do differently now.')+'</p>';
+  if(!(x.items||[]).length) h+='<p class="small muted" style="margin:0">'+(k==="strength"?'Add a moment that shows this strength, from any experience.':k==="weakness"?'Add moments that show you’re improving: feedback you acted on, a time you handled it better. You can also tag lessons on the Experiences tab.':k==="reflection"?'Optional: break this into parts, like “Medicine” and “Research”.':'Add a lesson when you’re ready; one is plenty. Give it a one-line headline and tell the story: what happened, what you did, and what (if anything) you’d do differently. Unresolved and still-wondering lessons count.')+'</p>';
   (x.items||[]).forEach((it,i)=>{
     h+='<div class="stack" style="gap:6px; padding-bottom:12px; border-bottom:1px solid var(--line-soft)">'+
-      '<div class="row" style="flex-wrap:nowrap"><input id="xih-'+it.id+'" data-bind="expi:'+x.id+':'+it.id+':head" value="'+esc(it.head)+'" placeholder="'+(k==="strength"||k==="weakness"?'Where this happened (optional)':'One-line headline, e.g. How to improve processes')+'" style="flex:1; font-weight:600"><button class="ghost danger small" data-act="exp-item-del" data-i="'+it.id+'" aria-label="Remove">Remove</button></div>'+
+      '<div class="row" style="flex-wrap:nowrap"><input id="xih-'+it.id+'" data-bind="expi:'+x.id+':'+it.id+':head" value="'+esc(it.head)+'" placeholder="'+(k==="strength"||k==="weakness"?'Where this happened (optional)':'One-line headline, e.g. How to improve processes')+'" style="flex:1; font-weight:600"><button class="chip'+(it.priv?' warn':'')+'" style="cursor:pointer; white-space:nowrap" data-act="exp-priv" data-i="'+it.id+'" aria-pressed="'+!!it.priv+'" title="Private lessons stay out of suggestions, letter-writer summaries and Drive docs">'+(it.priv?'Private':'Make private')+'</button><button class="ghost danger small" data-act="exp-item-del" data-i="'+it.id+'" aria-label="Remove">Remove</button></div>'+
+      (it.src?(()=>{ const cs=(it.src.caps||[]).map(cid=>(S.caps||[]).find(c=>c.id===cid)).filter(Boolean); return '<details class="small muted"><summary style="cursor:pointer">From '+(cs.length>1? cs.length+' moments you captured' : 'a '+esc((CAP_TYPES[it.src.type]||"moment").toLowerCase())+' you captured'+(it.src.date?' on '+esc(dayLabel(it.src.date)):''))+'.'+(it.priv?' Still private.':'')+'</summary>'+(cs.length?cs.map(c=>'<div style="margin:4px 0; white-space:pre-wrap">'+esc(c.date?dayLabel(c.date)+": ":"")+esc(c.what||"")+(c.why?"\n"+esc(c.why):"")+'</div>').join("")+'<button class="ghost small" data-act="cap-unlink" data-i="'+it.id+'">Unlink these notes</button>':'<div>The original notes were deleted.</div>')+'</details>'; })():'')+
       '<textarea id="xit-'+it.id+'" rows="'+(selfk?4:6)+'" data-bind="expi:'+x.id+':'+it.id+':text" placeholder="'+(k==="strength"?'The moment, and what it shows about you.':k==="weakness"?'What you did differently, and how it went.':k==="reflection"?'Your thoughts.':'What happened? What did you do about it? What do you do differently now, and where has that shown up since?')+'">'+esc(it.text)+'</textarea>'+
       (!selfk && strengths.length?'<div class="chips"><span class="small muted" style="margin-right:4px">Shows:</span>'+strengths.map(t=>'<button class="chip'+((it.tags||[]).includes(t)?' acc':'')+'" data-act="exp-tag" data-i="'+it.id+'" data-t="'+esc(t)+'" aria-pressed="'+((it.tags||[]).includes(t))+'" style="cursor:pointer">'+esc(t)+'</button>').join("")+'</div>':'')+
       (!selfk && weaknesses.length?'<div class="chips"><span class="small muted" style="margin-right:4px">Working on:</span>'+weaknesses.map(t=>'<button class="chip'+((it.grow||[]).includes(t)?' warn':'')+'" data-act="exp-grow" data-i="'+it.id+'" data-t="'+esc(t)+'" aria-pressed="'+((it.grow||[]).includes(t))+'" style="cursor:pointer">'+esc(t)+'</button>').join("")+'</div>':'')+
@@ -1603,19 +1685,25 @@ function vWriter(r){
     '<div class="f" style="justify-content:flex-end"><label class="chk"><input type="checkbox" id="rg-'+r.id+'" data-bind="rec:'+r.id+':agreed"'+(r.agreed?' checked':'')+'> Agreed to write</label></div>'+
     '<label class="f">Due<input type="date" id="rd-'+r.id+'" data-bind="rec:'+r.id+':due" value="'+esc(r.due||"")+'"></label>'+
     '<label class="f">Submitted<input type="date" id="rs-'+r.id+'" data-bind="rec:'+r.id+':received" value="'+esc(r.received||"")+'"></label></div>';
-  h+='<div class="panel" data-tour="writer-summary"><div class="ph"><h2>Their summary</h2></div><div class="pb stack">';
+  h+='<div class="panel" data-tour="writer-summary"><div class="ph"><h2 style="flex:1">Their summary</h2>'+guideLink("letters","Guide: preparing to ask for a letter")+'</div><div class="pb stack">';
   h+='<label class="f">Our work together<textarea id="rt-'+r.id+'" rows="6" data-bind="rec:'+r.id+':together" placeholder="How long and in what setting they know you (course, lab, clinic). Specific moments they saw: a presentation, a hard problem you worked through, feedback you took and acted on. What you learned from them, and how working with them shaped your path.">'+esc(r.together||"")+'</textarea></label>';
   h+='<label class="f">What I’d love you to highlight<textarea id="rh-'+r.id+'" rows="3" data-bind="rec:'+r.id+':highlight" placeholder="Two or three qualities or moments you hope the letter speaks to, ideally ones only this person saw.">'+esc(r.highlight||"")+'</textarea></label>';
-  h+='<label class="f">The experience you shared, if any<select id="rx-'+r.id+'" data-bind="rec:'+r.id+':shared"><option value="">None</option>'+X.filter(x=>STORY_KINDS.includes(x.kind)).map(x=>'<option value="'+x.id+'"'+(r.shared===x.id?' selected':'')+'>'+esc(x.title)+'</option>').join("")+'</select></label>';
+  h+='<label class="f">The experience you shared, if any<select id="rx-'+r.id+'" data-bind="rec:'+r.id+':shared"><option value="">None</option>'+X.filter(x=>STORY_KINDS.includes(x.kind) && (!x.priv || r.shared===x.id)).map(x=>'<option value="'+x.id+'"'+(r.shared===x.id?' selected':'')+'>'+esc(x.title)+'</option>').join("")+'</select></label>';
   if(!X.length) h+='<p class="small muted" style="margin:0">Add experiences on the Stories view to include them.</p>';
-  else h+='<div><div class="row" style="justify-content:space-between"><h3 style="margin-bottom:6px">Also include</h3><button class="ghost small" data-act="rec-suggest">Suggest for '+esc(REC_KINDS[r.kind]||"this writer").toLowerCase()+'</button></div><p class="small muted" style="margin:0 0 6px">Pick what’s useful to this writer. Your shared experience goes first either way.</p>'+EXP_ORDER.map(k=>{ const xs=X.filter(x=>x.kind===k && x.id!==r.shared); if(!xs.length) return ''; return '<div class="small" style="font-weight:600; margin-top:8px">'+EXP_KINDS[k]+(k==="weakness"?' <span class="muted" style="font-weight:400">(private unless you check one)</span>':'')+'</div>'+xs.map(x=>'<label class="chk" style="display:flex; margin:4px 0"><input type="checkbox" class="rec-x" data-r="'+r.id+'" value="'+x.id+'"'+(sel.has(x.id)?' checked':'')+'> '+esc(x.title||"Untitled")+'</label>').join(""); }).join("")+'</div>';
-  { const ids=[r.shared, ...(r.expIds||[]).filter(i=>i!==r.shared)].filter(Boolean).map(exp).filter(x=>x && STORY_KINDS.includes(x.kind));
-    if(ids.length) h+='<div><h3 style="margin-bottom:6px">Tailor each experience for '+esc(r.name||"them")+'</h3><p class="small muted" style="margin:0 0 6px">Keep the lessons this writer can speak to, and add a line about what they saw firsthand.</p>'+ids.map(x=>{ const offs=(r.itemOff||{})[x.id]||[]; const kept=(x.items||[]).filter(it=>!offs.includes(it.id)).length;
-      return '<details class="panel" style="margin:6px 0"'+(ui.recOpen===x.id?' open':'')+' data-x="'+x.id+'"><summary class="ph" style="cursor:pointer"><span style="flex:1"><b>'+esc(x.title||"Untitled")+'</b>'+(x.id===r.shared?' <span class="chip acc">Shared</span>':'')+'</span><span class="small muted">'+kept+' of '+(x.items||[]).length+' lessons'+(((r.xnotes||{})[x.id]||"").trim()?' · note added':'')+'</span></summary><div class="pb stack" style="gap:6px">'+
-        (x.items||[]).map(it=>'<label class="chk" style="display:flex; align-items:flex-start; gap:8px"><input type="checkbox" class="rec-it" data-r="'+r.id+'" data-x="'+x.id+'" value="'+it.id+'"'+(offs.includes(it.id)?'':' checked')+'> <span><b>'+esc(it.head||"Untitled lesson")+'</b> <span class="small muted">'+esc((it.text||"").slice(0,110))+((it.text||"").length>110?'…':'')+'</span></span></label>').join("")+
+  else h+='<div><div class="row" style="justify-content:space-between"><h3 style="margin-bottom:6px">Also include</h3><button class="ghost small" data-act="rec-suggest">Suggest for '+esc(REC_KINDS[r.kind]||"this writer").toLowerCase()+'</button></div><p class="small muted" style="margin:0 0 6px">Pick what’s useful to this writer. Your shared experience goes first either way.</p>'+EXP_ORDER.map(k=>{ const xs=X.filter(x=>x.kind===k && x.id!==r.shared && !x.priv); if(!xs.length) return ''; return '<div class="small" style="font-weight:600; margin-top:8px">'+EXP_KINDS[k]+(k==="weakness"?' <span class="muted" style="font-weight:400">(private unless you check one)</span>':'')+'</div>'+xs.map(x=>'<label class="chk" style="display:flex; margin:4px 0"><input type="checkbox" class="rec-x" data-r="'+r.id+'" value="'+x.id+'"'+(sel.has(x.id)?' checked':'')+'> '+esc(x.title||"Untitled")+'</label>').join(""); }).join("")+'</div>';
+  { const ids=[r.shared, ...(r.expIds||[]).filter(i=>i!==r.shared)].filter(Boolean).map(exp).filter(x=>x && STORY_KINDS.includes(x.kind) && !x.priv);
+    if(ids.length) h+='<div><h3 style="margin-bottom:6px">Tailor each experience for '+esc(r.name||"them")+'</h3><p class="small muted" style="margin:0 0 6px">Keep the lessons this writer can speak to, and add a line about what they saw firsthand.</p>'+ids.map(x=>{ const offs=(r.itemOff||{})[x.id]||[]; const kept=pubItems(x).filter(it=>!offs.includes(it.id)).length, np=(x.items||[]).length-pubItems(x).length;
+      return '<details class="panel" style="margin:6px 0"'+(ui.recOpen===x.id?' open':'')+' data-x="'+x.id+'"><summary class="ph" style="cursor:pointer"><span style="flex:1"><b>'+esc(x.title||"Untitled")+'</b>'+(x.id===r.shared?' <span class="chip acc">Shared</span>':'')+'</span><span class="small muted">'+kept+' of '+pubItems(x).length+' lessons'+(np?' · '+np+' private left out':'')+(((r.xnotes||{})[x.id]||"").trim()?' · note added':'')+'</span></summary><div class="pb stack" style="gap:6px">'+
+        pubItems(x).map(it=>'<label class="chk" style="display:flex; align-items:flex-start; gap:8px"><input type="checkbox" class="rec-it" data-r="'+r.id+'" data-x="'+x.id+'" value="'+it.id+'"'+(offs.includes(it.id)?'':' checked')+'> <span><b>'+esc(it.head||"Untitled lesson")+'</b> <span class="small muted">'+esc((it.text||"").slice(0,110))+((it.text||"").length>110?'…':'')+'</span></span></label>').join("")+
         '<label class="f">What '+esc(r.name||"they")+' saw firsthand here (optional)<textarea id="rnx-'+r.id+'-'+x.id+'" rows="2" data-bind="recn:'+r.id+':'+x.id+'" placeholder="e.g. You watched me rebuild the vesicle-isolation protocol after it failed three times.">'+esc((r.xnotes||{})[x.id]||"")+'</textarea></label></div></details>'; }).join("")+'</div>'; }
-  h+='<div class="row" style="margin-top:6px"><button class="primary" data-act="rec-doc">Download as a document</button><button data-act="rec-print">Print or save as PDF</button><button data-act="rec-copy">Copy text</button><button class="ghost" data-act="rec-preview">'+(ui.recPreview?'Hide preview':'Preview')+'</button></div>';
+  h+='<div class="row" style="margin-top:6px"><button class="primary" data-act="rec-doc">Download draft</button><button data-act="rec-print">Print or save as PDF</button><button data-act="rec-copy">Copy text</button><button class="ghost" data-act="rec-preview">'+(ui.recPreview?'Hide preview':'Preview')+'</button></div>';
   if(ui.recPreview) h+='<div class="panel" style="padding:4px 22px 18px; background:#fff; color:#111; font-family:Georgia,serif; line-height:1.5">'+packet(r,false)+'</div>';
+  { const sent=r.sent||[];
+    h+='<div class="stack" style="gap:6px; margin-top:6px; padding-top:10px; border-top:1px solid var(--line-soft)"><div class="row"><h3 style="margin:0; flex:1">Copies for '+esc(r.name||"this writer")+'</h3><button data-act="rec-final">Finalize a copy for this writer</button></div>'+
+      '<p class="small muted" style="margin:0">A finalized copy is frozen as it is today, so you always know exactly what '+esc(r.name||"they")+' received. Keep editing above; it won’t change copies you already finalized.</p>'+
+      (sent.length?'<ul class="list">'+sent.slice().reverse().map(c=>'<li><div class="main"><b>Finalized '+esc(dayLabel(c.date))+'</b><div class="chips">'+(c.shared?'<span class="chip good">Shared '+esc(dayLabel(c.shared))+'</span>':'<span class="chip">Not marked as shared</span>')+'</div>'+
+        (ui.recSent===c.id?'<div class="panel" style="margin-top:8px; padding:4px 22px 18px; background:#fff; color:#111; font-family:Georgia,serif; line-height:1.5">'+c.html+'</div>':'')+'</div>'+
+        '<div class="stack" style="gap:6px; align-items:flex-end"><button class="ghost" data-act="rec-sent-view" data-id="'+c.id+'">'+(ui.recSent===c.id?'Hide':'View')+'</button><button class="ghost" data-act="rec-sent-dl" data-id="'+c.id+'">Download</button>'+(c.shared?'':'<button data-act="rec-sent-shared" data-id="'+c.id+'">Mark as shared</button>')+confirmBtn("sent-del:"+r.id+":"+c.id,"Delete","Delete it (copies already sent aren’t recalled)")+'</div></li>').join("")+'</ul>':'')+'</div>'; }
   if(!prefs().name) h+='<p class="small muted" style="margin:0">Tip: add your name at the top of the Experiences tab so it appears on the summary.</p>';
   h+='</div></div>';
   h+='<label class="f" style="margin-top:14px">Private notes (not included)<textarea id="ro-'+r.id+'" rows="2" data-bind="rec:'+r.id+':notes">'+esc(r.notes||"")+'</textarea></label>';
@@ -1627,14 +1715,14 @@ function packet(r, plain){
   const X=S.experiences||[], me=prefs().name||"";
   const sharedOk = r.shared && exp(r.shared) && STORY_KINDS.includes(exp(r.shared).kind) ? r.shared : "";
   const ids=[sharedOk, ...(r.expIds||[]).filter(i=>i!==sharedOk)].filter(Boolean);
-  const pick=ids.map(exp).filter(Boolean);
+  const pick=ids.map(exp).filter(x=>x && !x.priv);
   const e=t=>plain? t : esc(t);
   const H=(lvl,t)=>plain? "\n"+t.toUpperCase()+"\n" : "<h"+lvl+">"+esc(t)+"</h"+lvl+">";
   const P=t=>plain? t+"\n" : "<p>"+esc(t).replace(/\n+/g,"</p><p>")+"</p>";
   const LI=(head,t)=>plain? "- "+(head?head+": ":"")+t+"\n" : "<li>"+(head?"<b>"+esc(head)+".</b> ":"")+esc(t)+"</li>";
   const UL=a=>plain? a.join("") : "<ul>"+a.join("")+"</ul>";
   const off=r.itemOff||{}, notes=r.xnotes||{};
-  const block=x=>{ const its=(x.items||[]).filter(it=>!(off[x.id]||[]).includes(it.id)); const note=(notes[x.id]||"").trim();
+  const block=x=>{ const its=pubItems(x).filter(it=>!(off[x.id]||[]).includes(it.id)); const note=(notes[x.id]||"").trim();
     return H(3,x.title||"Untitled")+(x.org||expDates(x)? (plain? [x.org,expDates(x)].filter(Boolean).join(" · ")+"\n" : '<p class="meta">'+esc([x.org,expDates(x)].filter(Boolean).join(" · "))+'</p>') : "")+
       (note? (plain? "What you saw: "+note+"\n" : '<p class="note"><b>What you saw:</b> '+esc(note)+'</p>') : "")+
       (x.summary?P(x.summary):"")+(its.length? (x.kind==="research"||x.kind==="clinical"? (plain?"What I learned:\n":"<p class=\"lab\">What I learned</p>"):"")+UL(its.map(it=>LI(it.head,it.text))) : ""); };
@@ -1644,7 +1732,7 @@ function packet(r, plain){
   const exps=pick.filter(x=>STORY_KINDS.includes(x.kind)), strs=pick.filter(x=>x.kind==="strength"), wks=pick.filter(x=>x.kind==="weakness"), refl=pick.filter(x=>x.kind==="reflection");
   if(exps.length) out+=H(2,"Experiences")+exps.map(block).join("");
   if(strs.length) out+=H(2,"Strengths")+strs.map(block).join("");
-  if(wks.length) out+=H(2,"What I’m working on")+wks.map(x=>H(3,x.title||"Untitled")+(x.summary?P(x.summary):"")+(x.doing?P("What I’m doing about it: "+x.doing):"")+((x.items||[]).length?UL(x.items.map(it=>LI(it.head,it.text))):"")).join("");
+  if(wks.length) out+=H(2,"What I’m working on")+wks.map(x=>H(3,x.title||"Untitled")+(x.summary?P(x.summary):"")+(x.doing?P("What I’m doing about it: "+x.doing):"")+(pubItems(x).length?UL(pubItems(x).map(it=>LI(it.head,it.text))):"")).join("");
   if(refl.length) out+=H(2,"Reflections and goals")+refl.map(block).join("");
   return out;
 }
@@ -1662,14 +1750,14 @@ function mirrorDocs(){
     verDocs(e, path, label, !working); };
   const labelFor=(list, e)=>{ const base=isLetter(e)? (FAM[e.family]||"Letter") : (FAM[e.family]||"Essay"); const same=list.filter(x=>(FAM[x.family]||"Essay")===base); return same.length>1? base+" "+(same.indexOf(e)+1) : base; };
   // experiences
-  const X=S.experiences||[], st=X.filter(x=>STORY_KINDS.includes(x.kind)).sort((a,b)=> (b.ongoing?1:0)-(a.ongoing?1:0) || (b.end||b.start||"").localeCompare(a.end||a.start||""));
-  if(st.length) out.push({key:"log", path:[ROOT], name:"Experience log", body:'<h1>Experience log</h1>'+st.map(x=>'<h2>'+E(x.title||"Untitled")+'</h2><p style="color:#555">'+E([EXP_ONE[x.kind], x.org, expDates(x), expHours(x)? expHours(x).toLocaleString()+" hours":""].filter(Boolean).join(" · "))+(x.contact?'<br>Supervisor: '+E([x.contact, x.contactRole, x.contactEmail].filter(Boolean).join(", ")):'')+'</p><h3>What I did</h3>'+P(x.summary)+((x.items||[]).length?'<h3>What I learned</h3>'+x.items.map(it=>'<p><b>'+E(it.head||"")+(it.head?'.</b> ':'</b>')+E(it.text)+((it.tags||[]).length?' <span style="color:#777">(Shows: '+E(it.tags.join(", "))+')</span>':'')+'</p>').join(""):'')).join("")});
+  const X=(S.experiences||[]).filter(x=>!x.priv), st=X.filter(x=>STORY_KINDS.includes(x.kind)).sort((a,b)=> (b.ongoing?1:0)-(a.ongoing?1:0) || (b.end||b.start||"").localeCompare(a.end||a.start||""));
+  if(st.length) out.push({key:"log", path:[ROOT], name:"Experience log", body:'<h1>Experience log</h1>'+st.map(x=>'<h2>'+E(x.title||"Untitled")+'</h2><p style="color:#555">'+E([EXP_ONE[x.kind], x.org, expDates(x), expHours(x)? expHours(x).toLocaleString()+" hours":""].filter(Boolean).join(" · "))+(x.contact?'<br>Supervisor: '+E([x.contact, x.contactRole, x.contactEmail].filter(Boolean).join(", ")):'')+'</p><h3>What I did</h3>'+P(x.summary)+(pubItems(x).length?'<h3>What I learned</h3>'+pubItems(x).map(it=>'<p><b>'+E(it.head||"")+(it.head?'.</b> ':'</b>')+E(it.text)+((it.tags||[]).length?' <span style="color:#777">(Shows: '+E(it.tags.join(", "))+')</span>':'')+'</p>').join(""):'')).join("")});
   const strs=X.filter(x=>x.kind==="strength"), wks=X.filter(x=>x.kind==="weakness"), refl=X.filter(x=>x.kind==="reflection");
   if(strs.length || refl.length || (wks.length && prefs().mirrorWeak)) out.push({key:"self", path:[ROOT], name:"Strengths and reflections", body:
-    (strs.length?'<h1>Strengths</h1>'+strs.map(x=>{ const ev=X.flatMap(y=>(y.items||[]).filter(it=>(it.tags||[]).includes(x.title)).map(it=>(it.head||"")+" ("+(y.title||"")+")")); return '<h2>'+E(x.title)+'</h2>'+P(x.summary)+((x.items||[]).length||ev.length?'<ul>'+(x.items||[]).map(it=>'<li>'+(it.head?'<b>'+E(it.head)+'.</b> ':'')+E(it.text)+'</li>').join("")+ev.map(t=>'<li>'+E(t)+'</li>').join("")+'</ul>':''); }).join(""):'')+
+    (strs.length?'<h1>Strengths</h1>'+strs.map(x=>{ const ev=X.flatMap(y=>pubItems(y).filter(it=>(it.tags||[]).includes(x.title)).map(it=>(it.head||"")+" ("+(y.title||"")+")")); return '<h2>'+E(x.title)+'</h2>'+P(x.summary)+(pubItems(x).length||ev.length?'<ul>'+pubItems(x).map(it=>'<li>'+(it.head?'<b>'+E(it.head)+'.</b> ':'')+E(it.text)+'</li>').join("")+ev.map(t=>'<li>'+E(t)+'</li>').join("")+'</ul>':''); }).join(""):'')+
     (wks.length && prefs().mirrorWeak?'<h1>Growing</h1>'+wks.map(x=>'<h2>'+E(x.title)+'</h2>'+P(x.summary)+(x.doing?'<h3>What I’m doing about it</h3>'+P(x.doing):'')).join(""):'')+
-    (refl.length?'<h1>About me</h1>'+refl.map(x=>'<h2>'+E(x.title)+'</h2>'+P(x.summary)+(x.items||[]).map(it=>'<h3>'+E(it.head)+'</h3>'+P(it.text)).join("")).join(""):'')});
-  (S.recommenders||[]).forEach(r=>{ if(!r.name) return; out.push({key:"rec:"+r.id, path:[ROOT,"Letter writers"], shareable:true, name:fname("Summary for "+r.name), body:packet(r)}); });
+    (refl.length?'<h1>About me</h1>'+refl.map(x=>'<h2>'+E(x.title)+'</h2>'+P(x.summary)+pubItems(x).map(it=>'<h3>'+E(it.head)+'</h3>'+P(it.text)).join("")).join(""):'')});
+  (S.recommenders||[]).forEach(r=>{ if(!r.name) return; out.push({key:"rec:"+r.id, path:[ROOT,"Letter writers"], shareable:true, name:fname("Summary for "+r.name), body:packet(r)}); (r.sent||[]).forEach(c=>out.push({key:"recsent:"+c.id, path:[ROOT,"Letter writers"], shareable:true, name:fname("Summary for "+r.name+" – finalized "+c.date+(c.shared?" (shared)":"")), body:c.html})); });
   if(S.bases.length) out.push({key:"bases", path:[ROOT], name:"Base essays", body:'<h1>Base essays</h1>'+S.bases.map(b=>{ const L=latest(b); return '<h2>'+E(b.title||FAM[b.family])+'</h2><p style="color:#555;font-size:9pt">'+E(FAM[b.family]||"")+' · v'+L.v+(L.note?' ('+E(L.note)+')':'')+' · '+words(L.text)+' words'+(unsaved(b)?' · has unsaved edits in the app':'')+'</p>'+P(L.text); }).join("")});
   // primary applications
   SVC_ORDER.forEach(k=>{ const a=(S.apps||[]).find(x=>x.id==="app-"+k); const es=S.essays.filter(e=>e.schoolId==="app-"+k), acts=(S.acts||[]).filter(x=>x.svc===k);
@@ -1684,8 +1772,8 @@ function mirrorDocs(){
     if((s.notes||"").trim() || (s.reflect||"").trim()) out.push({key:"notes:"+s.id, path, cyc:CYCLE, name:"Notes", body:'<h1>'+E(s.name)+'</h1><p style="color:#555">'+E(facts)+'</p>'+(s.notes?'<h2>Notes</h2>'+P(s.notes):'')+(s.reflect?'<h2>After the interview</h2>'+P(s.reflect):'')}); });
   return out;
 }
-function packetHtml(r){
-  return '<!doctype html><html><head><meta charset="utf-8"><title>Background for '+esc(r.name)+'</title><style>body{font-family:Georgia,"Times New Roman",serif; max-width:720px; margin:40px auto; padding:0 24px; line-height:1.5; color:#111} h1{font-size:24px; margin-bottom:4px} h2{font-size:18px; margin-top:28px; border-bottom:1px solid #ccc; padding-bottom:4px} h3{font-size:16px; margin:18px 0 2px} .meta{color:#555; margin-top:0; font-style:italic} .lab{font-weight:bold; margin-bottom:4px} li{margin-bottom:6px} .note{background:#f3f6f8; border-left:3px solid #0E6B66; padding:8px 12px}</style></head><body>'+packet(r,false)+'</body></html>';
+function packetHtml(r, body){
+  return '<!doctype html><html><head><meta charset="utf-8"><title>Background for '+esc(r.name)+'</title><style>body{font-family:Georgia,"Times New Roman",serif; max-width:720px; margin:40px auto; padding:0 24px; line-height:1.5; color:#111} h1{font-size:24px; margin-bottom:4px} h2{font-size:18px; margin-top:28px; border-bottom:1px solid #ccc; padding-bottom:4px} h3{font-size:16px; margin:18px 0 2px} .meta{color:#555; margin-top:0; font-style:italic} .lab{font-weight:bold; margin-bottom:4px} li{margin-bottom:6px} .note{background:#f3f6f8; border-left:3px solid #0E6B66; padding:8px 12px}</style></head><body>'+(body!=null? body : packet(r,false))+'</body></html>';
 }
 function exportAllHtml(){
   const r={name:"my experiences", shared:"", expIds:(S.experiences||[]).filter(x=>x.kind!=="weakness").map(x=>x.id)};
@@ -1777,7 +1865,7 @@ function actsPanel(k){
         '<label class="f">Description <span id="am-'+x.id+'">'+actMeter(n,descLim(c,x))+'</span><textarea id="ax-'+x.id+'" rows="5" data-bind="act:'+x.id+':desc">'+esc(x.desc||"")+'</textarea></label>'+
         (c.mm?'<label class="chk"><input type="checkbox" id="amm-'+x.id+'" data-bind="act:'+x.id+':mm"'+(x.mm?' checked':'')+((!x.mm&&mm>=c.mm)?' disabled':'')+'> '+c.mmLabel+(!x.mm&&mm>=c.mm?' (you’ve picked '+c.mm+')':'')+'</label>':'')+
         (c.mm&&x.mm?'<label class="f">Why it was most meaningful <span id="amt-'+x.id+'">'+actMeter(portalText(x.mmText||"").length,c.mmLimit)+'</span><textarea id="amx-'+x.id+'" rows="5" data-bind="act:'+x.id+':mmText">'+esc(x.mmText||"")+'</textarea></label>':'')+
-        (e&&(e.items||[]).length?'<details><summary class="small" style="cursor:pointer">Lessons from “'+esc(e.title.slice(0,50))+'” to draw on</summary><ul class="small" style="margin:6px 0; padding-left:18px">'+e.items.map(it=>'<li><b>'+esc(it.head||"")+'</b> '+esc((it.text||"").slice(0,160))+((it.text||"").length>160?'…':'')+'</li>').join("")+'</ul></details>':'')+
+        (e&&pubItems(e).length?'<details><summary class="small" style="cursor:pointer">Lessons from “'+esc(e.title.slice(0,50))+'” to draw on</summary><ul class="small" style="margin:6px 0; padding-left:18px">'+pubItems(e).map(it=>'<li><b>'+esc(it.head||"")+'</b> '+esc((it.text||"").slice(0,160))+((it.text||"").length>160?'…':'')+'</li>').join("")+'</ul></details>':'')+
         '<div class="row"><button class="ghost" data-act="act-copy" data-id="'+x.id+'">Copy description</button>'+(c.mm&&x.mm?'<button class="ghost" data-act="act-copy" data-f="mmText" data-id="'+x.id+'">Copy most-meaningful essay</button>':'')+confirmBtn("del-act:"+x.id,"Remove","Remove this entry")+'</div></div>'; }
     return li+'</li>'; }).join("")+'</ul>';
   else h+='<p class="small muted" style="margin:0">'+(X.length?'Pick an experience to start an entry with its title, place, dates and description, then trim to '+c.desc+' characters.':'Add your experiences on the Experiences tab to start entries from them, or add one blank.')+'</p>';
@@ -2015,7 +2103,7 @@ function cyclePanel(s){
   h+='<label class="f">Interview prep<textarea id="cy-notes-'+s.id+'" rows="4" data-bind="school:'+s.id+':notes" placeholder="Why this school, programs and people to mention, questions to ask, what you want them to remember about you">'+esc(s.notes||"")+'</textarea></label>';
   if(s.iv && daysUntil(s.iv)<=0) h+='<label class="f">How it went<textarea id="cy-refl-'+s.id+'" rows="3" data-bind="school:'+s.id+':reflect" placeholder="Interviewers’ names, what you talked about, anything to follow up on in a thank-you note or update letter">'+esc(s.reflect||"")+'</textarea></label>';
   { const st=(s.stories||[]).map(storyByKey).filter(Boolean), all=allStories().filter(o=>o.x.kind!=="strength");
-    h+='<div><h3 style="margin-bottom:6px">Stories to have ready</h3>'+(st.length?'<ul class="list">'+st.map(o=>'<li><div class="main"><div class="small" style="font-weight:600">'+esc(o.head)+'</div><div class="small muted">'+esc(o.sub)+'</div></div><button class="ghost small" data-act="story-drop" data-k="'+esc(o.key)+'">Remove</button></li>').join("")+'</ul>':'')+
+    h+='<div><h3 style="margin-bottom:6px">Stories to have ready</h3>'+(guideLink("interviews","")?'<p class="small" style="margin:0 0 6px">'+guideLink("interviews","Guide: outline, don’t script")+'</p>':'')+(st.length?'<ul class="list">'+st.map(o=>'<li><div class="main"><div class="small" style="font-weight:600">'+esc(o.head)+'</div><div class="small muted">'+esc(o.sub)+'</div></div><button class="ghost small" data-act="story-drop" data-k="'+esc(o.key)+'">Remove</button></li>').join("")+'</ul>':'')+
       (all.length?'<div class="row" style="margin-top:6px"><select id="story-add-'+s.id+'" aria-label="Add a story" style="max-width:100%"><option value="">Add a story from Experiences…</option>'+all.filter(o=>!(s.stories||[]).includes(o.key)).map(o=>'<option value="'+esc(o.key)+'">'+esc((o.head||"").slice(0,70)+" · "+(o.sub||"").slice(0,40))+'</option>').join("")+'</select></div>':'<p class="small muted" style="margin:0">Add experiences on the Experiences tab to pick stories here.</p>')+'</div>'; }
   h+='<div><h3 style="margin-bottom:6px">Letters</h3>'+(letters.length?'<ul class="list">'+letters.map(e=>'<li><div class="main"><div class="small" style="font-weight:600">'+esc(FAM[e.family])+'</div><div class="chips"><span class="pill '+stClass(e)+'">'+statusLabel(e)+'</span>'+(e.due&&e.status!=="pasted"?'<span class="chip">Send by '+fmt(e.due)+'</span>':'')+(wrongNames(e).length?'<span class="chip warn">Names '+esc(wrongNames(e).map(x=>x.alias).join(", "))+'</span>':'')+'</div></div><button data-act="open-essay" data-id="'+e.id+'">Open</button></li>').join("")+'</ul>':'')+
     '<div class="row" style="margin-top:8px"><button data-act="new-letter" data-f="update">Write an update letter</button><button data-act="new-letter" data-f="loi">Write a letter of intent</button>'+(s.iv?'<button data-act="new-letter" data-f="thanks">Draft thank-you notes</button>':'')+'</div></div>';
@@ -2155,7 +2243,7 @@ function vNext(){
     h += '</ol></div>';
   }
   if(done.length) h += '<p class="small muted" style="margin-top:14px">'+done.length+' submitted'+(done.length<=5? ': '+done.map(s=>esc(s.name)).join(", ") : '')+'. <a href="#cycle" data-tab="cycle">See them on the Cycle tab</a>.</p>';
-  h += '<details class="how"><summary>How the order works</summary><div><p>Each school gets a due date: the date you received the secondary plus your turnaround (default '+DEFAULT_TURNAROUND+' days), or the school’s own deadline if that comes first. Schools due sooner rank higher; overdue schools rank highest.</p><p>Interest multiplies that: top choice ×1.35, middle ×1, lower ×0.7. Schools with about one essay’s worth of work left get a small boost, since finishing them clears your list fastest. Essays that can start from a base count as less work than ones you write from scratch.</p><p>Pin a school on its page to keep it at the top regardless.</p></div></details>';
+  h += '<details class="how"><summary>How the order works</summary><div><p>Each school gets a due date: the date you received the secondary plus your turnaround (default '+DEFAULT_TURNAROUND+' days: a common planning target, not an official deadline or an admissions rule), or the school’s own deadline if that comes first. Always check prompts, limits and deadlines on the school’s portal. Schools due sooner rank higher; overdue schools rank highest.</p><p>Interest multiplies that: top choice ×1.35, middle ×1, lower ×0.7. Schools with about one essay’s worth of work left get a small boost, since finishing them clears your list fastest. Essays that can start from a base count as less work than ones you write from scratch.</p><p>Pin a school on its page to keep it at the top regardless.</p></div></details>';
   return h;
 }
 
@@ -2488,7 +2576,7 @@ function comparePanel(e,b){
 }
 
 function vEssays(){
-  let h='<h1>Base essays</h1><p class="sub">One base per prompt type. School versions link to a base and remember which version they came from, so when you improve the base, every school still on an older version gets flagged.</p>';
+  let h='<h1>Base essays</h1><p class="sub">One base per prompt type. School versions link to a base and remember which version they came from, so when you improve the base, every school still on an older version gets flagged.'+(guideLink("reuse","")?' '+guideLink("reuse","Guide: reuse without missing the prompt"):'')+'</p>';
   const famsUsed = Object.keys(FAM).filter(f=>S.essays.some(e=>e.family===f) || S.bases.some(b=>b.family===f));
   h += '<div class="stack">';
   famsUsed.forEach(f=>{
@@ -2821,6 +2909,22 @@ document.addEventListener("click", ev=>{
     case "rec-print": { const r=rec(ui.recId); if(!r) break; const w=window.open("","_blank"); if(!w){ toast("Your browser blocked the new window. Allow pop-ups for this site, or use Download."); break; } w.document.write(packetHtml(r)); w.document.close(); setTimeout(()=>{ try{ w.focus(); w.print(); }catch(err){} },300); break; }
     case "rec-suggest": { const r=rec(ui.recId); if(!r) break; r.expIds=suggestForWriter(r); save(); render(); toast(r.expIds.length? "Picked "+r.expIds.length+" item"+(r.expIds.length===1?"":"s")+" for "+(r.name||"this writer")+". Adjust as you like." : "Nothing matched yet. Add experiences on the Stories view, or pick by hand."); break; }
     case "rec-preview": ui.recPreview=!ui.recPreview; render(); break;
+    case "rec-final": { const r=rec(ui.recId); if(!r) break; const html=packet(r,false), plain=packet(r,true).trim(); const last=(r.sent||[]).slice(-1)[0];
+      if(last && last.html===html){ toast("Nothing has changed since the copy finalized "+dayLabel(last.date)+"."); break; }
+      r.sent=(r.sent||[]).concat([{id:id("p"), date:iso(today()), at:Date.now(), html, plain, shared:""}]); ui.recSent=r.sent[r.sent.length-1].id; save(); render(); toast("Finalized. This copy won’t change, even as you keep editing."); break; }
+    case "rec-sent-view": ui.recSent= ui.recSent===d.id? "" : d.id; render(); break;
+    case "rec-sent-dl": { const r=rec(ui.recId); const c=r&&(r.sent||[]).find(z=>z.id===d.id); if(c){ downloadFile("Background for "+(r.name||"letter writer").replace(/[\\/:*?"<>|]/g,"")+" ("+c.date+").doc", packetHtml(r, c.html), "application/msword"); } break; }
+    case "rec-sent-shared": { const r=rec(ui.recId); const c=r&&(r.sent||[]).find(z=>z.id===d.id); if(c && !c.shared){ c.shared=iso(today()); save(); render(); toast("Marked as shared on "+dayLabel(c.shared)+"."); } break; }
+    case "cap-open": ui.capOpen=true; ui.capEdit=""; ui.capExp=d.x||""; render(); setTimeout(()=>{ const t=document.getElementById("cap-what"); if(t) t.focus(); },30); break;
+    case "cap-close": ui.capOpen=false; ui.capEdit=""; render(); break;
+    case "cap-edit": ui.capOpen=true; ui.capEdit=d.id; render(); setTimeout(()=>{ const t=document.getElementById("cap-what"); if(t){ t.scrollIntoView({block:"center"}); t.focus(); } },30); break;
+    case "cap-done": { const c=(S.caps||[]).find(z=>z.id===d.id); if(c){ c.done=!c.done; if(!c.done) delete c.done; save(); render(); } break; }
+    case "cap-lesson-sel": { const list=(ui.capSel||[]).map(i=>(S.caps||[]).find(c=>c.id===i)).filter(c=>c && c.expId===ui.expId); const r=capToLesson(list); if(!r) break; save(); render(); toast("Made one private lesson from "+list.length+" captures. Give it a headline, then make it shareable when you’re ready."); setTimeout(()=>{ const t=document.getElementById("xih-"+r.it.id); if(t){ t.scrollIntoView({block:"center"}); t.focus(); } },60); break; }
+    case "cap-unlink": { const x=exp(ui.expId); const it=x&&(x.items||[]).find(z=>z.id===d.i); if(!it||!it.src) break; (it.src.caps||[]).forEach(cid=>{ const c=(S.caps||[]).find(z=>z.id===cid); if(c){ c.lessonIds=(c.lessonIds||[]).filter(l=>l!==it.id); } }); delete it.src; save(); render(); toast("Unlinked. The captures are back in your list; the lesson keeps its text."); break; }
+    case "cap-all": ui.capAll=!ui.capAll; render(); break;
+    case "cap-lesson": { const c=(S.caps||[]).find(z=>z.id===d.id); if(!c) break; const r=capToLesson([c]); if(!r){ toast("Attach it to an experience first."); break; } save(); ui.expView="stories"; go("experiences",{expId:r.x.id}); toast("Added as a private lesson in “"+(r.x.title||"Untitled")+"”. Edit it, then make it shareable when you’re ready."); setTimeout(()=>{ const t=document.getElementById("xit-"+r.it.id); if(t){ t.scrollIntoView({block:"center"}); t.focus(); } },60); break; }
+    case "exp-priv": { const x=exp(ui.expId); const it=x&&(x.items||[]).find(z=>z.id===d.i); if(!it) break; it.priv=!it.priv; if(!it.priv) delete it.priv; save(); render(); toast(it.priv? "Private. New summaries, suggestions and Drive docs leave it out."+privNote([it.text, it.head]) : "Shareable. It can appear in suggestions, and in summaries when you pick it.", 9000); break; }
+    case "exp-priv-all": { const x=exp(ui.expId); if(!x) break; x.priv=!x.priv; if(!x.priv) delete x.priv; save(); render(); toast(x.priv? "Private. New summaries, suggestions and Drive docs leave it out."+privNote([x.summary, x.title]) : "This experience can be used again.", 9000); break; }
     case "rec-copy": { const r=rec(ui.recId); if(r) copyText(packet(r,true).trim()); break; }
     case "new-letter": { const sc=school(ui.schoolId); if(!sc) break; const e=newLetter(sc, d.f); save(); go("schools",{schoolId:sc.id, essayId:e.id}); toast((FAM[d.f]||"Letter")+" added"+(e.baseId?", linked to your base “"+base(e.baseId).title+"”":"")+". Edit the description above if you like."); break; }
     case "rollover-fresh": startFresh(); break;
@@ -2866,6 +2970,8 @@ function doConfirm(key){
   else if(k==="del-archive"){ S.archives=(S.archives||[]).filter(a=>a.id!==idv); save(); render(); toast("Deleted"); }
   else if(k==="rollover"){ startFresh(); }
   else if(k==="del-exp"){ S.experiences=(S.experiences||[]).filter(x=>x.id!==idv); (S.recommenders||[]).forEach(r=>{ r.expIds=(r.expIds||[]).filter(i=>i!==idv); if(r.shared===idv) r.shared=""; }); S.schools.forEach(sc=>{ if(sc.stories) sc.stories=sc.stories.filter(k2=>!k2.startsWith(idv+"|")); }); (S.acts||[]).forEach(a=>{ if(a.expId===idv) delete a.expId; }); save(); go("experiences"); toast("Deleted"); }
+  else if(k==="sent-del"){ const [,rid,cid]=key.split(":"); const r=rec(rid); if(r){ r.sent=(r.sent||[]).filter(c=>c.id!==cid); save(); render(); toast("Deleted from your history. Any copy you already sent or downloaded is unchanged."); } }
+  else if(k==="cap-del"){ S.caps=(S.caps||[]).filter(c=>c.id!==idv); save(); render(); toast("Capture deleted"); }
   else if(k==="del-rec"){ S.recommenders=(S.recommenders||[]).filter(r=>r.id!==idv); ui.expView="writers"; save(); go("experiences"); toast("Deleted"); }
   else if(k==="del-act"){ S.acts=(S.acts||[]).filter(a=>a.id!==idv); ui.actOpen=null; save(); render(); }
   else if(k==="clear" && S.demo){ S=sampleStash(); snapshot(); try{ localStorage.setItem(KEY, JSON.stringify(S)); localStorage.removeItem(STASH); }catch(e){} go("next"); toast("Back to your own data."); }
@@ -2928,9 +3034,9 @@ function tourCards(){
 }
 function expCards(){
   return [
-    {t:"Why keep a log, starting now", p:"By the time you apply, you’ll have years of research, clinical work and activities behind you, and you’ll have forgotten most of the details that make an application specific: the patient who stuck with you, the experiment that failed for months, what you actually did about it. Twenty minutes writing each experience up when it ends pays off four times:",
-     d:'<div style="text-align:left; font-size:13px; line-height:1.45"><div><b>Stronger letters.</b> Professors write for many students, often a year or more after working with you. A summary of what you did and learned gets you a specific letter instead of a generic one.</div><div style="margin-top:6px"><b>A faster application summer.</b> 15 AMCAS activities, 3 “most meaningful” reflections and 20–30 secondaries in a few weeks all ask for these stories. You’ll already have them.</div><div style="margin-top:6px"><b>Ready for interviews.</b> “Tell me about a time you failed” already has an answer.</div><div style="margin-top:6px"><b>Real reflection.</b> Schools judge what you learned and how you grew. That’s far easier to show when you wrote it down while it was happening.</div></div>'},
-    {t:"Write it up when it ends", p:"Add each experience with its dates, hours and supervisor. Then write two things: <b>What I did</b> (a paragraph about the role) and <b>What I learned</b> (two to four lessons, each a one-line headline plus the story: what happened, what you did about it, what you do differently now). For something that lasts years, keep one write-up and revise it each term.",
+    {t:"Why keep a log, starting now", p:"By the time you apply, you’ll have years of research, clinical work and activities behind you, and you’ll have forgotten most of the details that make an application specific: the patient who stuck with you, the experiment that failed for months, what you actually did about it. The first reason is you: noticing what you’re learning and how you’re changing. It also helps later:",
+     d:'<div style="text-align:left; font-size:13px; line-height:1.45"><div><b>Specifics for letter writers.</b> Professors write for many students, often a year or more after working with you. A summary of what you did and learned gives them details to draw on.</div><div style="margin-top:6px"><b>Material for the application summer.</b> 15 AMCAS activities, 3 “most meaningful” reflections and 20–30 secondaries in a few weeks all ask for these stories. You’ll already have them.</div><div style="margin-top:6px"><b>Ready for interviews.</b> “Tell me about a time you failed” already has an answer.</div><div style="margin-top:6px"><b>Real reflection.</b> Schools judge what you learned and how you grew. That’s far easier to show when you wrote it down while it was happening.</div></div>'},
+    {t:"Write it up when it ends", p:"Add each experience with its dates, hours and supervisor. Then write two things: <b>What I did</b> (a paragraph about the role) and <b>What I learned</b> (a lesson or more, each a one-line headline plus the story: what happened, what you did about it, what you do differently now; it’s fine if it isn’t resolved). For something that lasts years, keep one write-up and revise it each term.",
      d:'<div class="r"><span class="fake warn">Ended Aug 2025: write it up while it’s fresh</span></div><div class="r"><b style="font-size:12px">A failed method is information</b><span class="muted" style="font-size:12px">For eight months my stain failed…</span></div>'},
     {t:"Strengths, weaknesses and you", p:"On <b>Strengths &amp; weaknesses</b>, name a few strengths and tag lessons that show them. Weaknesses are about growth: a real one, an example, and what you’re doing about it. They stay private unless you choose to share one. <b>About me</b> holds bigger answers, like why medicine and your career goals.",
      d:'<div class="r"><span class="fake good">Persistence · 3 pieces of evidence</span><span class="fake acc">Working on it</span></div>'},
@@ -3099,6 +3205,12 @@ function addFromLibrary(name, extra, keys, dual){
 }
 document.addEventListener("submit", ev=>{
   const f=ev.target; ev.preventDefault();
+  if(f.dataset.form==="cap-add"){ const v=k=>{ const e=document.getElementById(k); return e? e.value.trim() : ""; }; const what=v("cap-what"); if(!what) return;
+    const fields={type:v("cap-type")||"moment", date:v("cap-date")||iso(today()), expId:v("cap-exp"), what, why:v("cap-why"), from:v("cap-from"), next:v("cap-next"), selfId:v("cap-self")};
+    const old=ui.capEdit && (S.caps||[]).find(z=>z.id===ui.capEdit);
+    if(old){ Object.assign(old, fields, {edited:Date.now()}); }
+    else { S.caps=S.caps||[]; S.caps.push(Object.assign({id:id("c"), at:Date.now(), priv:true, lessonIds:[]}, fields)); }
+    ui.capOpen=false; ui.capEdit=""; save(); render(); toast(old? "Saved." : "Captured. It’s private"+(fields.expId?" and waiting on that experience.":" and waiting under Captured moments.")); return; }
   if(f.dataset.form==="add-rec"){ const n=document.getElementById("rec-name").value.trim(); if(!n) return; const r={id:id("r"), name:n, kind:document.getElementById("rec-kind").value, role:"", asked:"", agreed:false, due:"", received:"", together:"", highlight:"", shared:"", expIds:[], notes:""}; S.recommenders=S.recommenders||[]; S.recommenders.push(r); ui.expView="writers"; save(); go("experiences",{recId:r.id}); return; }
   if(f.dataset.form==="add-school"){
     const pk=ui.pick; if(!pk) return;
@@ -3159,6 +3271,10 @@ document.addEventListener("change", ev=>{
   const el=ev.target;
   if(el.id==="pref-dual"){ prefs().dual=el.checked; save(); render(); toast(el.checked?"New schools will start with MD/PhD prompts. You can switch per school.":"New schools will start with regular prompts."); return; }
   if(el.id && el.id.startsWith("track-")){ const sc=school(el.id.slice(6)); if(sc){ sc.track=el.checked?"dual":"single"; save(); render(); } return; }
+  if(el.dataset && el.dataset.actChange==="exp-sugg"){ const x=exp(ui.expId); if(x){ x.sugg=el.checked; if(!x.sugg) delete x.sugg; save(); } return; }
+  if(el.classList && el.classList.contains("cap-sel")){ ui.capSel=(ui.capSel||[]).filter(i=>i!==el.value); if(el.checked) ui.capSel.push(el.value); render(); return; }
+  if(el.id==="cap-type"){ const w=document.getElementById("cap-fb"); if(w) w.hidden = el.value!=="feedback"; return; }
+  if(el.classList && el.classList.contains("cap-pick")){ const c=(S.caps||[]).find(z=>z.id===el.dataset.id); if(c && el.value){ c.expId=el.value; save(); render(); } return; }
   if(el.classList && el.classList.contains("rec-it")){ const r=rec(el.dataset.r); if(r){ r.itemOff=r.itemOff||{}; const a=(r.itemOff[el.dataset.x]||[]).filter(i=>i!==el.value); if(!el.checked) a.push(el.value); r.itemOff[el.dataset.x]=a; ui.recOpen=el.dataset.x; save(); render(); } return; }
   if(el.classList && el.classList.contains("svc-on")){ prefs().services=Object.assign({}, prefs().services||{amcas:true}, {[el.value]:el.checked}); save(); render(); return; }
   if(el.classList && el.classList.contains("svc-sub")){ const a=appRec(el.value); a.submitted=el.checked; save(); render(); return; }
@@ -3270,7 +3386,7 @@ try{ if(navigator.storage && navigator.storage.persist) navigator.storage.persis
 if(Sync.state().connected) setTimeout(()=>Sync.run(), 400);
 // load Google's sign-in script early, so clicking the Drive button opens the sign-in window straight away (browsers block windows opened after a delay)
 if(GOOGLE_CLIENT_ID && !window.__DRIVE_MOCK){ const sc=document.createElement("script"); sc.src="https://accounts.google.com/gsi/client"; sc.async=true; document.head.appendChild(sc); }
-if(window.__DRIVE_MOCK) window.__syncNow=()=>Sync.run();
+if(window.__DRIVE_MOCK) window.__syncNow=()=>Sync.run(); if(window.__DRIVE_MOCK){ window.__edit=fn=>{ fn(S); writeLocal(); render(); }; window.__peek=()=>JSON.parse(JSON.stringify(S)); window.__outputs=()=>({mirror:mirrorDocs().map(d=>({name:d.name, body:d.body})), stories:allStories().map(x=>x.head+" "+x.text), matches:(S.essays||[]).map(e=>JSON.stringify(storyMatches(e.prompt||"", e.family, 8))), packets:(S.recommenders||[]).map(r=>packet(r,true)), packetHtml:(S.recommenders||[]).map(r=>packetHtml(r)), all:exportAllHtml(), suggest:(S.recommenders||[]).map(r=>suggestForWriter(r))}); }   // test-only, never set in normal use
 if("serviceWorker" in navigator) window.addEventListener("load", ()=>{ navigator.serviceWorker.register("sw.js").catch(()=>{}); });
 })();
 </script>
